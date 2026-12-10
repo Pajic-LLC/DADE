@@ -218,7 +218,7 @@ fn required_subset(
     Ok(())
 }
 
-fn public_key_cose_value(public_key: &PublicKey) -> Result<Value> {
+pub(crate) fn public_key_cose_value(public_key: &PublicKey) -> Result<Value> {
     let point = public_key.to_encoded_point(false);
     let x = point.x().ok_or_else(|| error("P-256 public key has no x coordinate"))?;
     let y = point.y().ok_or_else(|| error("P-256 public key has no y coordinate"))?;
