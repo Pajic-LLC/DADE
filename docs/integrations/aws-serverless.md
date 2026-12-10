@@ -58,3 +58,14 @@ review dependency and security posture, and approve signed installers. CI tests
 the same HTTP contract through the DynamoDB aggregate adapter using an in-memory
 conditional store and exercises DynamoDB SDK operations against Moto; live AWS behavior is not claimed. No data migration from Render
 is necessary because the Render service was never created.
+
+## Simplified first-time setup
+
+From an authenticated AWS CloudShell, clone the reviewed revision and run
+`bash deploy/aws/setup-cloudshell.sh`. The script builds a Lambda package,
+asks for one explicit billing confirmation, provisions independent KMS keys,
+a private deployment bucket, the API and the DynamoDB table. A repeat does
+not replace the root or redeploy a live application stack. It deliberately
+leaves issuance disabled until approved beta terms and the private SSM issuer
+configuration are provided. This also avoids silently accepting legal terms on
+behalf of an operator. A real authenticated AWS execution is still required.
