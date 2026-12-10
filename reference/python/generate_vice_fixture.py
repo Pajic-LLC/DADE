@@ -17,6 +17,7 @@ from test_dade_app import (
     ISSUER_ROOT,
     OTHER_ROOT,
     OWNER_ANCHOR,
+    SIGNING_KEY,
     artifacts,
     controller_credential,
     deed,
@@ -234,6 +235,25 @@ def generate(output: Path) -> None:
     )
     write_home(output / "platform-denied", deed_bytes=valid)
     write_home(output / "bad-device-key", deed_bytes=valid, device_key=OTHER_ROOT)
+
+    # Portable fixed-time lease fixture uses a deterministic historical clock.
+    from dade_lease import LEASE_DOMAIN, verify_lease
+    fixed_deed = sign_payload({1:1,2:b"t"*16,3:ASSET_ID,
+        4:issuer_id(ISSUER_ROOT.public_key()),5:owner_id(OWNER_ANCHOR.public_key()),
+        6:{1:1,2:1,3:True,4:False,5:False,6:False,7:["windows"],8:2500},
+        7:1500,8:b"z"*32},SIGNING_KEY)
+    payload = {1:LEASE_DOMAIN,2:issuer_id(ISSUER_ROOT.public_key()),3:b"t"*16,
+        4:owner_id(OWNER_ANCHOR.public_key()),5:device_id(DEVICE.public_key()),
+        6:ASSET_ID,7:1700,8:2400,9:3,10:b"l"*16}
+    lease = sign_payload(payload,SIGNING_KEY)
+    verify_lease(lease,SIGNING_KEY.public_key(),issuer=payload[2],deed=payload[3],
+        owner=payload[4],device=payload[5],asset=ASSET_ID,now=1800,
+        minimum_sequence=2,last_seen_time=1700,deed_until=2500,
+        valid_from=1000,valid_until=3000)
+    lease_root = output / "lease-fixture"
+    write_home(lease_root,deed_bytes=fixed_deed)
+    write_hex(lease_root / "lease.hex",lease)
+    write_hex(lease_root / "wrong-device-lease.hex",sign_payload({**payload,5:b"x"*16},SIGNING_KEY))
 
     expectations = python_expectations()
     lines = ["scenario\tasset\tplatform\tcode"]

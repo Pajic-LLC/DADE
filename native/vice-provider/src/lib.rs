@@ -764,6 +764,32 @@ mod tests {
     }
 
     #[test]
+    fn native_temporary_lease_matches_reference_fixture() {
+        let home = fixture_root().join("lease-fixture");
+        let asset = store::asset_root(&home, "com.pajic.vice");
+        let issuer = store::read_fixed_hex::<16>(&asset.join("issuer-id.hex")).unwrap();
+        let root = store::issuer_root(&home, &issuer);
+        let public = load_public_key(&store::read_pem(&root.join("root.pem")).unwrap(), "root").unwrap();
+        let credential = verify_signing_credential(&store::read_hex(&asset.join("signing-credential.hex")).unwrap(),
+            &public, issuer).unwrap();
+        let deed = verify_deed(&store::read_hex(&asset.join("deed.hex")).unwrap(), &credential.signing_public_key).unwrap();
+        let owner = store::owner_root(&home,&deed.owner_id);
+        let anchor = load_public_key(&store::read_pem(&owner.join("anchor.pem")).unwrap(),"anchor").unwrap();
+        let controller = verify_controller_credential(&store::read_hex(&owner.join("controller.hex")).unwrap(),&anchor,deed.owner_id).unwrap();
+        let device = verify_device_authorization(&store::read_hex(&owner.join("device-authorization.hex")).unwrap(),
+            &controller.public_key,deed.owner_id,controller.controller_id).unwrap();
+        let raw = store::read_hex(&home.join("lease.hex")).unwrap();
+        let lease = protocol::verify_temporary_lease(&raw,&credential,&deed,device.device_id,1800,2,1700).unwrap();
+        assert_eq!(lease.sequence,3);
+        assert_eq!(lease.expires_at,2400);
+        for (now, sequence, last) in [(2400,2,1700),(1800,4,1700),(1800,2,1801),(1699,2,0)] {
+            assert!(protocol::verify_temporary_lease(&raw,&credential,&deed,device.device_id,now,sequence,last).is_err());
+        }
+        let wrong = store::read_hex(&home.join("wrong-device-lease.hex")).unwrap();
+        assert!(protocol::verify_temporary_lease(&wrong,&credential,&deed,device.device_id,1800,2,1700).is_err());
+    }
+
+    #[test]
     fn retail_rejects_unpinned_issuer_and_file_signer() {
         let home = fixture_root().join("retail-strict");
         let asset = "com.pajic.vice";
