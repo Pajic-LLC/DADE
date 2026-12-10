@@ -25,3 +25,10 @@ class IDAccountTests(unittest.TestCase):
         self.assertIsNone(auth(head+"."+body+"."+enc(b"invalid")))
         live["sub"]="OTHER"
         self.assertIsNone(auth(good))
+
+    def test_diagnostics_do_not_expose_bearer_or_http_response(self):
+        auth=IDAccountAuth("chomp-public")
+        with self.assertLogs("dade_id_account",level="WARNING") as logs:
+            self.assertIsNone(auth("Bearer secret-value-not-a-jwt"))
+        self.assertIn("ID_AUTH header-failed"," ".join(logs.output))
+        self.assertNotIn("secret-value"," ".join(logs.output))
