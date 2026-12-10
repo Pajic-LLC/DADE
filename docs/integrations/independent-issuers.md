@@ -17,3 +17,7 @@ explicit trust policy come from the relying application. Independent issuers
 are not automatically trusted by Chomp. Cross-vendor conformance, normative
 temporary lease specification, IP/license terms and external review remain
 release gates; this document is not a certification or new license grant.
+
+## Legal status
+
+Technical independence does not itself grant an implementation license. The current [legal notice](../../LEGAL.md) reserves rights and requires written permission; public inspection is not a general implementation license. A future licensing policy should explicitly address independent specification implementations, reference code, patent rights, and optional certification marks separately. Neither hosted Pajić infrastructure nor a certification subscription should be required for the cryptographic protocol to work. No change to legal rights is made here.
