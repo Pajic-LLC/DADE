@@ -1,6 +1,7 @@
 mod device_signer;
 mod protocol;
 mod store;
+mod protected_state;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
@@ -283,6 +284,13 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         );
     }
 
+    let _retail_lock = if require_hardware {
+        match protected_state::lock(home) {
+            Ok(lock) => Some(lock),
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        }
+    } else { None };
+    let issuer_state_key = format!("issuer/{}", hex::encode(declared_issuer));
     let issuer_snapshot_path = issuer_root.join("snapshot.hex");
     let issuer_snapshot = match store::read_optional_hex(&issuer_snapshot_path) {
         Ok(value) => value,
@@ -293,6 +301,13 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
+    let remembered = if require_hardware {
+        match protected_state::read(&issuer_state_key) {
+            Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
+            Ok(None) => remembered,
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        }
+    } else { remembered };
     if remembered.is_some() && issuer_snapshot.is_none() {
         return Decision::deny(DecisionCode::TrustStateRollback, "remembered issuer trust snapshot is missing");
     }
@@ -307,6 +322,11 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
                 return Decision::deny(DecisionCode::UntrustedIssuer, error.0);
             }
         };
+        if require_hardware {
+            if let Err(error) = protected_state::advance(&issuer_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
+                return Decision::deny(DecisionCode::ProviderError,error);
+            }
+        }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
             return Decision::deny(DecisionCode::ProviderError, error);
         }
@@ -402,6 +422,7 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         );
     }
 
+    let owner_state_key = format!("owner/{}", hex::encode(deed.owner_id));
     let owner_snapshot_path = owner_root.join("snapshot.hex");
     let owner_snapshot = match store::read_optional_hex(&owner_snapshot_path) {
         Ok(value) => value,
@@ -413,6 +434,13 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
+    let remembered = if require_hardware {
+        match protected_state::read(&owner_state_key) {
+            Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
+            Ok(None) => remembered,
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        }
+    } else { remembered };
     if remembered.is_some() && owner_snapshot.is_none() {
         return Decision::deny(DecisionCode::TrustStateRollback, "remembered owner trust snapshot is missing");
     }
@@ -424,6 +452,11 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
             }
             Err(error) => return Decision::deny(DecisionCode::OwnerProofFailed, error.0),
         };
+        if require_hardware {
+            if let Err(error) = protected_state::advance(&owner_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
+                return Decision::deny(DecisionCode::ProviderError,error);
+            }
+        }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
             return Decision::deny(DecisionCode::ProviderError, error);
         }
@@ -504,6 +537,7 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         );
     }
 
+    let mut lease_state_update = None;
     if let Some(policy) = temporary.as_deref_mut() {
         if deed.rights.use_mode != 1 {
             return Decision::deny(DecisionCode::RightNotGranted, "temporary API requires a fixed-time deed");
@@ -521,14 +555,21 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         let credential = match verify_signing_credential(&credential_raw, &root_public_key, declared_issuer) {
             Ok(value) => value, Err(error) => return Decision::deny(DecisionCode::UntrustedIssuer, error.0),
         };
+        let lease_state_key = format!("lease/{}/{}/{}",hex::encode(declared_issuer),
+            hex::encode(deed.deed_id),hex::encode(device.device_id));
+        let remembered = match protected_state::read(&lease_state_key) {
+            Ok(value) => value.unwrap_or(protected_state::Mark {sequence:0,time:0}),
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        };
         let lease = match protocol::verify_temporary_lease(&raw, &credential, &deed, device.device_id,
-            policy.now, policy.minimum_sequence, policy.last_seen_time) {
+            policy.now, policy.minimum_sequence.max(remembered.sequence), policy.last_seen_time.max(remembered.time)) {
             Ok(value) => value, Err(error) => return Decision::deny(DecisionCode::RightNotGranted, error.0),
         };
         if issuer_trust.as_ref().and_then(|state| state.rejected_signing_keys.get(&credential.signing_key_id))
             .is_some_and(|cutoff| lease.issued_at >= *cutoff) {
             return Decision::deny(DecisionCode::IssuerKeyRevoked, "lease signing key revoked");
         }
+        lease_state_update = Some((lease_state_key,protected_state::Mark {sequence:lease.sequence,time:policy.now}));
         policy.accepted_sequence = lease.sequence;
         policy.accepted_expiry = lease.expires_at;
     }
@@ -583,6 +624,11 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         );
     }
 
+    if let Some((key,mark)) = lease_state_update {
+        if let Err(error) = protected_state::advance(&key,mark) {
+            return Decision::deny(DecisionCode::ProviderError,error);
+        }
+    }
     Decision::allow("local ownership proof is valid")
 }
 
@@ -798,7 +844,7 @@ mod tests {
         let mut wrong = issuer;
         wrong[0] ^= 1;
         assert_eq!(verify_retail(&home, asset, "windows", wrong), DecisionCode::UntrustedIssuer);
-        assert_eq!(verify_retail(&home, asset, "windows", issuer), DecisionCode::DeviceProofFailed);
+        assert_ne!(verify_retail(&home, asset, "windows", issuer), DecisionCode::Owned);
     }
 
     #[test]

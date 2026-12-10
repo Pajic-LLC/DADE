@@ -1,0 +1,133 @@
+//! OS credential-store high-water marks. This survives ordinary DADE-store
+//! replacement; it is NOT a hardware monotonic counter and cannot resist an
+//! administrator restoring or deleting all OS and application state.
+use std::fs::{File, OpenOptions};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub sequence: u64,
+    pub time: u64,
+}
+
+impl Mark {
+    fn encode(self) -> [u8; 16] {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&self.sequence.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.time.to_be_bytes());
+        bytes
+    }
+    fn decode(bytes: &[u8]) -> Result<Self,String> {
+        if bytes.len() != 16 { return Err("invalid protected state length".into()); }
+        Ok(Self { sequence: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+                  time: u64::from_be_bytes(bytes[8..].try_into().unwrap()) })
+    }
+    pub fn combine(self, other: Self) -> Self {
+        Self { sequence: self.sequence.max(other.sequence), time: self.time.max(other.time) }
+    }
+}
+
+pub fn lock(home: &Path) -> Result<File,String> {
+    // Serialize cooperating verifiers sharing the canonical per-user store.
+    // The host must not allow alternate home paths for the same installation.
+    std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(home.join(".retail-state.lock")).map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+pub fn read(key: &str) -> Result<Option<Mark>,String> {
+    platform_read(key)?.map(|raw| Mark::decode(&raw)).transpose()
+}
+
+pub fn advance(key: &str, mark: Mark) -> Result<(),String> {
+    let next = match read(key)? {
+        Some(old) => old.combine(mark),
+        None => mark,
+    };
+    platform_write(key, &next.encode())
+}
+
+#[cfg(target_os = "macos")]
+fn platform_read(key: &str) -> Result<Option<Vec<u8>>,String> {
+    use security_framework::passwords::get_generic_password;
+    match get_generic_password("com.pajic.dade.retail-state.v1",key) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.code() == -25300 => Ok(None),
+        Err(error) => Err(format!("DADE Keychain read failed: {}",error.code())),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_write(key: &str, bytes: &[u8]) -> Result<(),String> {
+    security_framework::passwords::set_generic_password("com.pajic.dade.retail-state.v1",key,bytes)
+        .map_err(|e| format!("DADE Keychain write failed: {}",e.code()))
+}
+
+#[cfg(target_os = "windows")]
+fn target(key: &str) -> Vec<u16> {
+    format!("com.pajic.dade.retail-state.v1/{}",key).encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn platform_read(key: &str) -> Result<Option<Vec<u8>>,String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows_sys::Win32::Security::Credentials::{CredReadW,CredFree,CREDENTIALW,CRED_TYPE_GENERIC};
+    let name = target(key);
+    let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
+    unsafe {
+        if CredReadW(name.as_ptr(),CRED_TYPE_GENERIC,0,&mut raw) == 0 {
+            let code = GetLastError();
+            return if code == ERROR_NOT_FOUND { Ok(None) } else { Err(format!("DADE Credential Manager read failed: {code}")) };
+        }
+        if raw.is_null() { return Err("empty credential result".into()); }
+        let credential = &*raw;
+        let result = if credential.CredentialBlobSize != 16 || credential.CredentialBlob.is_null() {
+            Err("invalid protected state blob".into())
+        } else {
+            Ok(Some(std::slice::from_raw_parts(credential.CredentialBlob,16).to_vec()))
+        };
+        CredFree(raw.cast());
+        result
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn platform_write(key: &str, bytes: &[u8]) -> Result<(),String> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Security::Credentials::{CredWriteW,CREDENTIALW,CRED_TYPE_GENERIC,CRED_PERSIST_LOCAL_MACHINE};
+    let mut name = target(key);
+    let mut blob = bytes.to_vec();
+    let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
+    credential.Type = CRED_TYPE_GENERIC;
+    credential.TargetName = name.as_mut_ptr();
+    credential.CredentialBlobSize = blob.len() as u32;
+    credential.CredentialBlob = blob.as_mut_ptr();
+    credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    if unsafe { CredWriteW(&credential,0) } == 0 {
+        return Err(format!("DADE Credential Manager write failed: {}",unsafe { GetLastError() }));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_read(_key: &str) -> Result<Option<Vec<u8>>,String> {
+    Err("protected retail state unavailable on this platform".into())
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_write(_key: &str, _bytes: &[u8]) -> Result<(),String> {
+    Err("protected retail state unavailable on this platform".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn state_format_and_monotonic_merge() {
+        let mark = Mark {sequence:8,time:20};
+        assert_eq!(Mark::decode(&mark.encode()).unwrap(),mark);
+        assert!(Mark::decode(&[0;15]).is_err());
+        assert_eq!(mark.combine(Mark {sequence:7,time:30}),Mark {sequence:8,time:30});
+    }
+}
