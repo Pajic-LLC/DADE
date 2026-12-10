@@ -147,6 +147,8 @@ def can_use(
         )
 
     issuer_trust_state = None
+    if artifacts.remembered_issuer_trust_sequence is not None and artifacts.issuer_trust_snapshot is None:
+        return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered issuer trust snapshot is missing")
     if artifacts.issuer_trust_snapshot is not None:
         try:
             issuer_trust_state = verify_issuer_trust_snapshot(
@@ -188,6 +190,8 @@ def can_use(
         return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, "deed owner does not match identity anchor")
 
     owner_trust_state = None
+    if artifacts.remembered_owner_trust_sequence is not None and artifacts.owner_trust_snapshot is None:
+        return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered owner trust snapshot is missing")
     if artifacts.owner_trust_snapshot is not None:
         try:
             owner_trust_state = verify_owner_trust_snapshot(

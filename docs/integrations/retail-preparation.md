@@ -1,0 +1,22 @@
+# Retail integration preparation (DADE 1 draft)
+
+This is a development interface, not a production security certification.
+
+## Host contract
+
+- Use `dade_verify_retail_v1` for new desktop integrations. The host selects an absolute per-user DADE store path and pins the 16-byte issuer identifier (32 hexadecimal characters) and asset identifier in authenticated shipping metadata. Never derive these from the deed or a mutable sidecar. Treat code 0 as allowed; any other value denies protected operations.
+- Hardware-backed signing is required by this strict API; no file-key fallback. The legacy VICE ABI remains available for reference fixtures, not retail enforcement. Existing platform signers require physical Secure Enclave/TPM enrollment and testing.
+- Do not ship test roots or signing credentials; keep issuer signing keys in managed non-exportable key storage. Sign installers and updates, verify dependency provenance, and bind the host identity and platform to the shipping build.
+- Permanent offline use needs no periodic server request. Retain the latest authenticated trust snapshot; missing snapshots after a remembered sequence now fail closed. Plain filesystem sequence state is not rollback-resistant against deletion or restoration of the entire store.
+- Fixed-time deeds already exist, but local wall-clock expiry is insufficient for revocable beta access. Add a separate bounded signed lease, trusted time policy and secure state persistence before distributed beta activation. A disconnected device cannot learn a remote revocation.
+- License keys should be one-time redemption credentials, not ownership keys. Account linking must stay optional. Phone pairing, recovery UI, activation API and admin issuance are not implemented by this patch.
+
+## Release gates
+
+1. Implement platform-protected trust high-water marks and time/lease handling; handle backup rollback and concurrency.
+2. Enforce controller/device credential validity windows and complete rights evaluation consistently across reference and native verification.
+3. Validate physical macOS and Windows hardware enrollment and cross-device offline pairing; test reinstall and recovery without the issuer.
+4. Implement an independently reviewed issuer/activation service, redemption replay protection and signed lease renewal; test revoked, expired and copied credentials.
+5. Freeze an application-neutral SDK contract, package signed libraries, complete independent security and legal/IP review. Transfer/gifting/lending remain behind their existing roadmap gates.
+
+No protocol conformance or production readiness is claimed.

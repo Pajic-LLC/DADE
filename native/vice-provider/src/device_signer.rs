@@ -505,7 +505,17 @@ pub fn load_device_signer(
     home: &Path,
     device_id: &[u8; 16],
 ) -> Result<Box<dyn DeviceSigner>, String> {
+    load_device_signer_with_policy(home, device_id, false)
+}
+
+pub fn load_device_signer_with_policy(
+    home: &Path,
+    device_id: &[u8; 16],
+    require_hardware: bool,
+) -> Result<Box<dyn DeviceSigner>, String> {
     match read_signer_locator(home, device_id)? {
+        SignerLocator::FilePkcs8 if require_hardware =>
+            Err("retail verification requires a hardware-backed device signer".to_string()),
         SignerLocator::FilePkcs8 => load_file_signer(home, device_id),
         SignerLocator::MacosSecureEnclave { application_label } => {
             #[cfg(target_os = "macos")]

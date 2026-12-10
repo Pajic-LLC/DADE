@@ -154,7 +154,14 @@ fn read_required_pem(path: &Path, code: DecisionCode, label: &str) -> Result<Vec
     })
 }
 
+// Legacy VICE ABI is a development boundary; retail hosts must supply their
+// authenticated issuer ID and use the strict entry point below.
 fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
+    verify_with_policy(home, asset_id, platform, None, false)
+}
+
+fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
+    expected_issuer: Option<[u8; 16]>, require_hardware: bool) -> Decision {
     if !valid_asset_id(asset_id) {
         return Decision::deny(DecisionCode::ProviderError, "DADE asset ID is invalid");
     }
@@ -189,6 +196,10 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
             );
         }
     };
+
+    if expected_issuer.is_some_and(|expected| expected != declared_issuer) {
+        return Decision::deny(DecisionCode::UntrustedIssuer, "asset issuer does not match the host trust pin");
+    }
 
     let deed_raw = match store::read_hex(&deed_path) {
         Ok(value) => value,
@@ -276,12 +287,15 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
+    let sequence_path = store::issuer_sequence_path(home, &declared_issuer);
+    let remembered = match store::read_sequence(&sequence_path) {
+        Ok(value) => value,
+        Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
+    };
+    if remembered.is_some() && issuer_snapshot.is_none() {
+        return Decision::deny(DecisionCode::TrustStateRollback, "remembered issuer trust snapshot is missing");
+    }
     if let Some(snapshot_raw) = issuer_snapshot {
-        let sequence_path = store::issuer_sequence_path(home, &declared_issuer);
-        let remembered = match store::read_sequence(&sequence_path) {
-            Ok(value) => value,
-            Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
-        };
         let state = match verify_issuer_trust_snapshot(&snapshot_raw, &root_public_key, remembered) {
             Ok(value) => value,
             Err(error) if error.0.contains("older than remembered state") => {
@@ -385,12 +399,15 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
     let mut owner_trust = None;
+    let sequence_path = store::owner_sequence_path(home, &deed.owner_id);
+    let remembered = match store::read_sequence(&sequence_path) {
+        Ok(value) => value,
+        Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
+    };
+    if remembered.is_some() && owner_snapshot.is_none() {
+        return Decision::deny(DecisionCode::TrustStateRollback, "remembered owner trust snapshot is missing");
+    }
     if let Some(snapshot_raw) = owner_snapshot {
-        let sequence_path = store::owner_sequence_path(home, &deed.owner_id);
-        let remembered = match store::read_sequence(&sequence_path) {
-            Ok(value) => value,
-            Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
-        };
         let state = match verify_owner_trust_snapshot(&snapshot_raw, &anchor_public_key, remembered) {
             Ok(value) => value,
             Err(error) if error.0.contains("older than remembered state") => {
@@ -466,7 +483,7 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         );
     }
 
-    let signer = match device_signer::load_device_signer(home, &device.device_id) {
+    let signer = match device_signer::load_device_signer_with_policy(home, &device.device_id, require_hardware) {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::DeviceProofFailed, error),
     };
@@ -569,6 +586,43 @@ pub unsafe extern "C" fn vice_dade_verify(
     true
 }
 
+/// Retail host API. The host must supply the asset ID and issuer ID from
+/// authenticated shipping metadata, not from the mutable DADE store.
+/// Returns a stable decision code. The explicit store path is host-selected.
+/// This does not itself protect the host from binary patching or state deletion.
+pub fn verify_retail(home: &Path, asset_id: &str, platform: &str,
+    expected_issuer: [u8; 16]) -> DecisionCode {
+    verify_with_policy(home, asset_id, platform, Some(expected_issuer), true).code
+}
+
+/// C ABI for retail application integration. All string pointers must be valid
+/// NUL-terminated UTF-8 for the duration of this call. The issuer pin is 32 hex
+/// characters and must originate in authenticated application metadata.
+/// No environment-variable store override is consulted.
+#[no_mangle]
+pub unsafe extern "C" fn dade_verify_retail_v1(
+    home: *const c_char, asset_id: *const c_char, platform: *const c_char,
+    issuer_pin_hex: *const c_char,
+) -> u32 {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let home = unsafe { request_text(home, "home") }?;
+        if !Path::new(&home).is_absolute() {
+            return Err("retail store path must be absolute".to_string());
+        }
+        let asset = unsafe { request_text(asset_id, "asset_id") }?;
+        let platform = unsafe { request_text(platform, "platform") }?;
+        let pin = unsafe { request_text(issuer_pin_hex, "issuer_pin_hex") }?;
+        let expected: [u8; 16] = hex::decode(pin)
+            .map_err(|_| "invalid issuer pin".to_string())?
+            .try_into().map_err(|_| "invalid issuer pin length".to_string())?;
+        Ok::<DecisionCode, String>(verify_retail(Path::new(&home), &asset, &platform, expected))
+    }));
+    match outcome {
+        Ok(Ok(code)) => code as u32,
+        _ => DecisionCode::ProviderError as u32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +656,18 @@ mod tests {
                 decision.detail
             );
         }
+    }
+
+    #[test]
+    fn retail_rejects_unpinned_issuer_and_file_signer() {
+        let home = fixture_root().join("owned-abi");
+        let asset = "com.pajic.vice";
+        let issuer = store::read_fixed_hex::<16>(
+            &store::asset_root(&home, asset).join("issuer-id.hex")).unwrap();
+        let mut wrong = issuer;
+        wrong[0] ^= 1;
+        assert_eq!(verify_retail(&home, asset, "windows", wrong), DecisionCode::UntrustedIssuer);
+        assert_eq!(verify_retail(&home, asset, "windows", issuer), DecisionCode::DeviceProofFailed);
     }
 
     #[test]

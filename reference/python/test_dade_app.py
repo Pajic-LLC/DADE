@@ -239,6 +239,14 @@ class ApplicationVerificationTests(unittest.TestCase):
         self.assertFalse(result.allowed)
         self.assertEqual(result.code, DecisionCode.RIGHT_NOT_GRANTED)
 
+    def test_missing_remembered_trust_snapshots_are_rejected(self) -> None:
+        for field in ("remembered_owner_trust_sequence", "remembered_issuer_trust_sequence"):
+            with self.subTest(field=field):
+                local = replace(artifacts(), **{field: 5})
+                result = can_use(ASSET_ID, local, CHALLENGE, platform="windows")
+                self.assertFalse(result.allowed)
+                self.assertEqual(result.code, DecisionCode.TRUST_STATE_ROLLBACK)
+
     def test_stale_owner_trust_snapshot_is_rejected(self) -> None:
         result = can_use(
             ASSET_ID,
