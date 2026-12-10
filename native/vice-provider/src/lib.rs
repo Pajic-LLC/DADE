@@ -2,6 +2,10 @@ mod device_signer;
 mod protocol;
 mod store;
 mod protected_state;
+#[cfg(target_os = "windows")]
+mod windows_tpm_enrollment;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod desktop_beta;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};

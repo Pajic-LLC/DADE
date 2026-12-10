@@ -1,0 +1,10 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY reference/python/requirements.txt reference/python/requirements-service.txt ./
+RUN pip install --no-cache-dir -r requirements-service.txt
+COPY reference/python/dade_*.py ./
+RUN useradd --uid 10001 --create-home deeds && mkdir /data && chown deeds:deeds /data
+USER deeds
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+EXPOSE 8000
+CMD ["gunicorn","--bind","0.0.0.0:8000","--workers","2","--timeout","45","--access-logfile","-","--access-logformat","%(s)s %(m)s %(L)s","dade_http:from_environment()"]

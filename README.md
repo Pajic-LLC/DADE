@@ -6,7 +6,7 @@ DADE is a technology for digital ownership. The goal is simple: if you buy a dig
 
 A DADE-compatible purchase can issue a digital deed. The deed is meant to prove ownership, describe the rights that came with the purchase, and keep working without making normal use depend on the original store staying online forever.
 
-DADE is being developed by Pajic.
+DADE is being developed by Pajic. It is designed as an independently implementable standard, not a requirement to use a Pajić-operated identity, store, issuer, administration service, or trust root. Each relying application selects its own authenticated issuer trust policy. See [independent implementation boundary](docs/integrations/independent-issuers.md).
 
 ## What we want DADE to do
 
