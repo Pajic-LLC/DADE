@@ -202,12 +202,26 @@ class Service:
     def audit(self,issuer,actor,action,grant):
         issuer.db.execute("INSERT INTO issuer_audit VALUES(?,?,?,?)",(int(self.clock()),actor,action,grant))
 
+def public_material(name):
+    path=os.environ.get(name)
+    encoded=os.environ.get(name+"_B64")
+    if bool(path)==bool(encoded):
+        raise ValueError("configure exactly one public material source")
+    if encoded:
+        if len(encoded)>90000: raise ValueError("oversized public material")
+        data=base64.b64decode(encoded,validate=True)
+    else:
+        with Path(path).open("rb") as f:
+            data=f.read(65537)
+    if not 0<len(data)<=65536: raise ValueError("invalid public material length")
+    return data
+
 def from_environment():
     database=os.environ["DEEDS_DATABASE"]
     if not Path(database).is_absolute() or database==":memory:":
         raise ValueError("persistent absolute database path required")
-    root=Path(os.environ["DEEDS_ROOT_PEM"]).read_bytes()
-    credential=Path(os.environ["DEEDS_SIGNING_CREDENTIAL"]).read_bytes()
+    root=public_material("DEEDS_ROOT_PEM")
+    credential=public_material("DEEDS_SIGNING_CREDENTIAL")
     account_auth=None
     if os.environ.get("DEEDS_ID_CLIENT_ID"):
         from dade_id_account import IDAccountAuth

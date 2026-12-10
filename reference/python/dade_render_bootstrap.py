@@ -11,9 +11,11 @@ def unavailable(env,start):
 def application():
     # An intentionally unconfigured service can bind its port but never
     # passes /health or accepts a grant. No development key or DB fallback.
-    required=("DEEDS_DATABASE","DEEDS_ROOT_PEM","DEEDS_SIGNING_CREDENTIAL",
+    required=("DEEDS_DATABASE",
               "DEEDS_ADMIN_TOKEN","DEEDS_TERMS_SHA256","DEEDS_ASSETS")
     if any(not os.environ.get(name) for name in required):
+        return unavailable
+    if any(bool(os.environ.get(name))==bool(os.environ.get(name+"_B64")) for name in ("DEEDS_ROOT_PEM","DEEDS_SIGNING_CREDENTIAL")):
         return unavailable
     if not os.environ.get("DEEDS_KMS_SIGNING_KEY") and not (
         os.environ.get("DEEDS_SIGNER_URL") and os.environ.get("DEEDS_SIGNER_TOKEN")):
