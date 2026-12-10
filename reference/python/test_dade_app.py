@@ -68,10 +68,10 @@ def signing_credential() -> bytes:
     )
 
 
-def deed(*, personal_devices: bool = True, platforms: list[str] | None = None) -> bytes:
+def deed(*, personal_devices: bool = True, platforms: list[str] | None = None, offline_mode: int = 1) -> bytes:
     rights = {
         1: 0,
-        2: 0,
+        2: offline_mode,
         3: personal_devices,
         4: True,
         5: True,
@@ -238,6 +238,11 @@ class ApplicationVerificationTests(unittest.TestCase):
 
     def test_platform_outside_deed_is_not_granted(self) -> None:
         result = can_use(ASSET_ID, artifacts(), CHALLENGE, platform="macos")
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.code, DecisionCode.RIGHT_NOT_GRANTED)
+
+    def test_no_offline_right_denies_local_use(self) -> None:
+        result = can_use(ASSET_ID, replace(artifacts(), deed=deed(offline_mode=0)), CHALLENGE, platform="windows")
         self.assertFalse(result.allowed)
         self.assertEqual(result.code, DecisionCode.RIGHT_NOT_GRANTED)
 

@@ -78,6 +78,8 @@ def _rights_allow_local_use(
     platform: str | None,
     evaluation_time: int | None,
 ) -> tuple[bool, str]:
+    if rights[2] == 0:
+        return False, "deed does not grant offline core use"
     if not rights.get(3, False):
         return False, "deed does not allow use on personal devices"
 

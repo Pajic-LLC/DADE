@@ -384,6 +384,7 @@ fn verify_signed_map(raw: &[u8], public_key: &PublicKey) -> Result<Value> {
 #[derive(Debug, Clone)]
 pub struct Rights {
     pub use_mode: u64,
+    pub offline_mode: u64,
     pub personal_devices: bool,
     pub platforms: Option<Vec<String>>,
     pub use_until: Option<u64>,
@@ -454,6 +455,7 @@ fn verify_rights(value: &Value) -> Result<Rights> {
 
     Ok(Rights {
         use_mode,
+        offline_mode,
         personal_devices,
         platforms,
         use_until,

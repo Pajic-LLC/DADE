@@ -172,6 +172,7 @@ def python_expectations() -> list[tuple[str, str, str, str]]:
         ("missing-issuer-snapshot", ASSET_ID, "windows", replace(base, remembered_issuer_trust_sequence=8)),
         ("expired-controller", ASSET_ID, "windows", replace(base, controller_credential=controller_credential(expires_at=2000))),
         ("expired-device", ASSET_ID, "windows", replace(base, device_authorization=device_authorization(expires_at=2000))),
+        ("offline-denied", ASSET_ID, "windows", replace(base, deed=deed(offline_mode=0))),
         ("platform-denied", ASSET_ID, "macos", base),
         (
             "bad-device-key",
@@ -199,6 +200,7 @@ def generate(output: Path) -> None:
 
     write_home(output / "owned", deed_bytes=valid, owner_trust=owner_snapshot(4), issuer_trust=issuer_snapshot(7))
     write_home(output / "owned-abi", deed_bytes=valid, owner_trust=owner_snapshot(4), issuer_trust=issuer_snapshot(7))
+    write_home(output / "offline-denied", deed_bytes=deed(offline_mode=0))
     write_home(output / "retail-strict", deed_bytes=valid)
     write_home(output / "missing-owner-snapshot", deed_bytes=valid, remembered_owner_sequence=5)
     write_home(output / "missing-issuer-snapshot", deed_bytes=valid, remembered_issuer_sequence=8)

@@ -327,6 +327,9 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         }
     }
 
+    if deed.rights.offline_mode == 0 {
+        return Decision::deny(DecisionCode::RightNotGranted, "deed does not grant offline core use");
+    }
     if !deed.rights.personal_devices {
         return Decision::deny(
             DecisionCode::RightNotGranted,
