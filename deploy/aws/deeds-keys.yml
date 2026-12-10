@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: DADE issuer trust root and operational signing keys (no private key export).
+Resources:
+  IssuerRoot:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Pajić Deeds issuer root - offline administrative use only
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      Origin: AWS_KMS
+      Enabled: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableExplicitAccountIAMDelegation
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+  OperationalKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Pajić Deeds operational issuer signing key
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      Origin: AWS_KMS
+      Enabled: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableExplicitAccountIAMDelegation
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+  OperationalPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Attach only to the dedicated issuer workload identity
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: InspectOperationalKey
+            Effect: Allow
+            Action:
+              - kms:GetPublicKey
+              - kms:DescribeKey
+            Resource: !GetAtt OperationalKey.Arn
+          - Sid: SignOnlyWithOperationalKey
+            Effect: Allow
+            Action: kms:Sign
+            Resource: !GetAtt OperationalKey.Arn
+            Condition:
+              StringEquals:
+                'kms:SigningAlgorithm': ECDSA_SHA_256
+          - Sid: ExplicitlyDenyRootAccess
+            Effect: Deny
+            Action: 'kms:*'
+            Resource: !GetAtt IssuerRoot.Arn
+Outputs:
+  RootKeyArn:
+    Value: !GetAtt IssuerRoot.Arn
+  OperationalKeyArn:
+    Value: !GetAtt OperationalKey.Arn
+  OperationalPolicyArn:
+    Value: !Ref OperationalPolicy
