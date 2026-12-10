@@ -170,6 +170,19 @@ def from_environment():
         raise ValueError("persistent absolute database path required")
     root=Path(os.environ["DEEDS_ROOT_PEM"]).read_bytes()
     credential=Path(os.environ["DEEDS_SIGNING_CREDENTIAL"]).read_bytes()
+    if os.environ.get("DEEDS_KMS_SIGNING_KEY"):
+        from dade_kms import KmsSigner
+        import boto3
+        from botocore.config import Config
+        kms=boto3.client("kms",config=Config(connect_timeout=3,read_timeout=5,retries={"max_attempts":2,"mode":"standard"}))
+        signer=KmsSigner(kms,os.environ["DEEDS_KMS_SIGNING_KEY"])
+        from dade_issuer import verify_signing_credential
+        from dade_identity import load_p256_public_key
+        verified=verify_signing_credential(credential,load_p256_public_key(root))
+        if signer.public_key.public_numbers()!=verified.signing_public_key.public_numbers():
+            raise ValueError("KMS key does not match issuer signing credential")
+        return Service(lambda:BetaIssuer(database,root,credential,signer.sign),
+                       os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32))
     endpoint=os.environ["DEEDS_SIGNER_URL"]
     from urllib.parse import urlsplit
     parsed=urlsplit(endpoint)
