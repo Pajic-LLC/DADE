@@ -83,3 +83,7 @@ resources. No cleanup or third application stack is created automatically.
 The operator should review any retained unused DynamoDB table after the recovery
 deployment succeeds and confirm it contains no live data before cleanup. Use the
 application stack name printed by the script for subsequent configuration.
+
+## Activate the existing infrastructure
+
+Run `bash deploy/aws/activate-cloudshell.sh` in the authenticated CloudShell after the setup succeeds. Review and explicitly approve the proposed private beta terms (or replace them with approved terms before running). The script configures the existing key and application stacks, checks the health endpoint, and writes a public Chomp config separately from the admin token. It does not issue invitations, deploy new resources, publish Chomp, or apply Cloudflare migrations. A healthy response is not a real-device activation test.
