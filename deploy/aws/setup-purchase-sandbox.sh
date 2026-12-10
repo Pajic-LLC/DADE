@@ -37,10 +37,18 @@ root="$(output "$keys" RootKeyArn)";operational="$(output "$keys" OperationalKey
 # Check that neither key is one of the existing beta keys before provisioning.
 live_root="$(output pajic-deeds-keys RootKeyArn)";live_op="$(output pajic-deeds-keys OperationalKeyArn)"
 [[ "$root" != "$live_root" && "$root" != "$live_op" && "$operational" != "$live_root" && "$operational" != "$live_op" ]]
-python3 deploy/aws/configure-purchase-sandbox.py --root "$root" --operational "$operational" --out "$out"
+python=""
+for candidate in python3.12 python3.11 python3.10 python3; do
+ if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; raise SystemExit(sys.version_info < (3,10))'; then python="$candidate"; break; fi
+done
+[[ -n "$python" ]] || { echo "Python 3.10+ required"; exit 1; }
+venv="$(mktemp -d)";packaged="$(mktemp)"
+trap 'rm -rf "$venv"; rm -f "$packaged"' EXIT
+"$python" -m venv "$venv"
+"$venv/bin/python" -m pip install --disable-pip-version-check -q -r reference/python/requirements.txt 'boto3>=1.35,<2'
+"$venv/bin/python" deploy/aws/configure-purchase-sandbox.py --root "$root" --operational "$operational" --out "$out"
 status="$(stack_status "$stack")"
 case "$status" in ABSENT|CREATE_COMPLETE|UPDATE_COMPLETE) ;; *) echo "Sandbox stack requires review: $status";exit 1;; esac
-packaged="$(mktemp)";trap 'rm -f "$packaged"' EXIT
 aws cloudformation package --template-file deploy/aws/purchase-sandbox.yml --s3-bucket "$bucket" --s3-prefix purchase-sandbox --output-template-file "$packaged"
 aws cloudformation deploy --template-file "$packaged" --stack-name "$stack" --capabilities CAPABILITY_IAM --parameter-overrides RootKeyArn="$root" OperationalKeyArn="$operational" --no-fail-on-empty-changeset
 endpoint="$(output "$stack" Endpoint)"
@@ -49,8 +57,15 @@ python3 - "$out/public.json" "$endpoint" <<'PY'
 import json,sys,urllib.request
 from pathlib import Path
 p=Path(sys.argv[1]);config=json.loads(p.read_text());endpoint=sys.argv[2]
-with urllib.request.urlopen(endpoint+"/health",timeout=15) as response: health=json.load(response)
-assert health.get("mode")=="test" and health.get("asset")==config["asset"] and health.get("issuer")==config["issuer"],"Sandbox trust mismatch"
+import time
+for attempt in range(5):
+    try:
+        with urllib.request.urlopen(endpoint+"/health",timeout=15) as response: health=json.load(response)
+        assert health.get("mode")=="test" and health.get("asset")==config["asset"] and health.get("issuer")==config["issuer"],"Sandbox trust mismatch"
+        break
+    except Exception:
+        if attempt==4: raise SystemExit("Sandbox health check failed; existing beta service unchanged.")
+        time.sleep(3)
 config["endpoint"]=endpoint;p.write_text(json.dumps(config,indent=2)+"\n")
 print("Sandbox health and trust pin verified.")
 print(json.dumps(config))
