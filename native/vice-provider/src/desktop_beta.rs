@@ -204,6 +204,23 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
             Ok(json!({"device_id":hex::encode(id),"public_key_sec1":hex::encode(signer.public_key().to_encoded_point(false).as_bytes()),"platform":platform()}))
         }
         "import-owned"=>import_owned(home,pin,asset_id,input),
+        "prepare-purchase-sandbox"=>{
+            // Dedicated ownership profile and test-only asset. The caller must
+            // use the separate sandbox trust pin; no production beta enrollment.
+            if asset_id!="us.pajic.chomp.sandbox"||hex::encode(pin)=="659ce993679e40805862d60d961f6ed8"{
+                return Err("sandbox asset and issuer required".into());
+            }
+            if home.file_name().and_then(|v|v.to_str())!=Some("deeds-purchase-sandbox"){
+                return Err("dedicated sandbox ownership profile required".into());
+            }
+            let _lock=protected_state::lock(home)?;
+            let challenge=fixed(input,"challenge")?;
+            let (anchor,controller,authorization,owner,device)=chain(home,now)?;
+            let signer=load(home,&device)?;
+            let proof=device_signer::sign_device_proof(signer.as_ref(),challenge,asset_id,owner,device)?;
+            Ok(json!({"anchor":hex::encode(anchor),"controller":hex::encode(controller),"device":hex::encode(authorization),
+                "proof":hex::encode(proof),"platform":platform()}))
+        }
         "prepare"=>{
             let _lock=protected_state::lock(home)?;
             let challenge=fixed(input,"challenge")?;
