@@ -25,7 +25,7 @@ def order_key(order_id):
     return "SP#"+order_id
 
 def account_key(subject):
-    require(isinstance(subject,str) and re.fullmatch(r"id:[A-Z]{8}",subject) is not None,"invalid account")
+    require(isinstance(subject,str) and re.fullmatch(r"id:[A-HJ-NP-Z2-9]{8}",subject) is not None,"invalid account")
     return "SA#"+digest(subject,ASSET)
 
 class SandboxPurchaseIssuer:
