@@ -48,9 +48,7 @@ fn hexfile(path:&Path,data:&[u8])->Result<(),String>{atomic(path,hex::encode(dat
 
 #[cfg(target_os="macos")]
 fn enroll(home:&Path)->Result<[u8;16],String>{
-    let enrollment=device_signer::enroll_macos_secure_enclave()?;
-    device_signer::install_macos_secure_enclave_locator(home,&enrollment.device_id,&enrollment.application_label)?;
-    Ok(enrollment.device_id)
+    device_signer::enroll_macos_wrapped_beta(home)
 }
 #[cfg(target_os="windows")]
 fn enroll(home:&Path)->Result<[u8;16],String>{
@@ -164,7 +162,7 @@ fn import_owned(home:&Path,pin:[u8;16],asset_id:&str,input:&Json)->Result<Json,S
         let stage_asset=store::asset_root(&stage,asset_id);
         let stage_issuer=store::issuer_root(&stage,&pin);
         let stage_owner=store::owner_root(&stage,&deed.owner_id);
-        let descriptor=store::read_bytes(&store::device_signer_path(home,&device.device_id),1024)?;
+        let descriptor=store::read_bytes(&store::device_signer_path(home,&device.device_id),4096)?;
         atomic(&store::device_signer_path(&stage,&device.device_id),&descriptor)?;
         atomic(&stage_issuer.join("root.pem"),&root)?;
         hexfile(&stage_asset.join("issuer-id.hex"),&pin)?;

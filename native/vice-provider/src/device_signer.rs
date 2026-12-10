@@ -13,7 +13,8 @@ use p256::{PublicKey, SecretKey};
 use crate::{protocol, store};
 
 const SUPPORTED_ALG: i64 = -7;
-const MAX_SIGNER_DESCRIPTOR_BYTES: u64 = 1024;
+const MAX_SIGNER_DESCRIPTOR_BYTES: u64 = 4096;
+const MACOS_WRAPPED_BACKEND: &str = "macos-enclave-wrapped-v1";
 const FILE_BACKEND: &str = "file-pkcs8-v1";
 const MACOS_SECURE_ENCLAVE_BACKEND: &str = "macos-secure-enclave-v1";
 const WINDOWS_TPM_BACKEND: &str = "windows-tpm-v1";
@@ -46,6 +47,7 @@ impl DeviceSigner for FileDeviceSigner {
 enum SignerLocator {
     FilePkcs8,
     MacosSecureEnclave { application_label: Vec<u8> },
+    MacosWrapped { wrapped: Vec<u8> },
     WindowsTpm { key_name: String },
 }
 
@@ -83,6 +85,11 @@ fn read_signer_locator(home: &Path, device_id: &[u8; 16]) -> Result<SignerLocato
                 return Err("Secure Enclave application label has an invalid length".to_string());
             }
             Ok(SignerLocator::MacosSecureEnclave { application_label })
+        }
+        MACOS_WRAPPED_BACKEND if fields.len() == 2 => {
+            let wrapped=hex::decode(fields[1]).map_err(|_|"invalid wrapped Secure Enclave data")?;
+            if wrapped.is_empty()||wrapped.len()>1900{return Err("invalid wrapped Secure Enclave size".into());}
+            Ok(SignerLocator::MacosWrapped{wrapped})
         }
         WINDOWS_TPM_BACKEND if fields.len() == 2 => {
             let raw_name = hex::decode(fields[1])
@@ -528,6 +535,12 @@ pub fn load_device_signer_with_policy(
                 Err("macOS Secure Enclave signer is unavailable on this platform".to_string())
             }
         }
+        SignerLocator::MacosWrapped { wrapped } => {
+            #[cfg(target_os="macos")]
+            { wrapped_macos::load(wrapped) }
+            #[cfg(not(target_os="macos"))]
+            { let _=wrapped; Err("wrapped Secure Enclave signer unavailable on this platform".into()) }
+        }
         SignerLocator::WindowsTpm { key_name } => {
             #[cfg(target_os = "windows")]
             {
@@ -666,3 +679,67 @@ mod tests {
         std::fs::remove_dir_all(home).ok();
     }
 }
+
+#[cfg(target_os="macos")]
+mod wrapped_macos {
+    use super::*;
+    use std::process::{Command,Stdio};
+    use serde_json::{Value,json};
+    fn call(request:Value)->Result<Value,String>{
+        let helper=std::env::current_exe().map_err(|_|"cannot locate native enclave helper")?
+            .parent().ok_or("cannot locate native enclave helper")?.join("dade-mac-enclave");
+        let mut child=Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|_|"native enclave helper unavailable")?;
+        let write=child.stdin.take().ok_or("native enclave helper input unavailable")?
+            .write_all(request.to_string().as_bytes());
+        if write.is_err(){let _=child.kill();let _=child.wait();return Err("native enclave helper input failed".into());}
+        let output=child.wait_with_output().map_err(|_|"native enclave helper unavailable")?;
+        if output.stdout.len()>8192{return Err("invalid enclave helper response".into());}
+        let reply:Value=serde_json::from_slice(&output.stdout).map_err(|_|"invalid enclave helper response")?;
+        if !output.status.success(){return Err(match reply.get("error").and_then(Value::as_str){
+            Some("hardware-unavailable")=>"Secure Enclave hardware unavailable",
+            Some("enrollment-failed")=>"Secure Enclave enrollment failed",
+            Some("restore-failed")=>"Secure Enclave key restoration failed",
+            Some("signing-failed")=>"Secure Enclave signing failed",
+            _=>"native enclave helper failed",
+        }.into());}
+        Ok(reply)
+    }
+    fn field<'a>(reply:&'a Value,key:&str)->Result<&'a str,String>{reply.get(key).and_then(Value::as_str).ok_or("invalid enclave response".into())}
+    fn public(reply:&Value)->Result<PublicKey,String>{
+        let raw=hex::decode(field(reply,"public")?).map_err(|_|"invalid enclave public key")?;
+        PublicKey::from_sec1_bytes(&raw).map_err(|_|"invalid enclave public key".into())
+    }
+    struct WrappedSigner{wrapped:Vec<u8>,public:PublicKey}
+    impl DeviceSigner for WrappedSigner {
+        fn public_key(&self)->PublicKey{self.public.clone()}
+        fn sign(&self,message:&[u8])->Result<[u8;64],String>{
+            let reply=call(json!({"operation":"sign","wrapped":hex::encode(&self.wrapped),"message":hex::encode(message)}))?;
+            if public(&reply)?!=self.public{return Err("Secure Enclave key mismatch".into());}
+            let raw=hex::decode(field(&reply,"signature")?).map_err(|_|"invalid enclave signature")?;
+            let sig=Signature::from_slice(&raw).map_err(|_|"invalid enclave signature")?;
+            Ok(sig.normalize_s().unwrap_or(sig).to_bytes().into())
+        }
+    }
+    pub(super) fn load(wrapped:Vec<u8>)->Result<Box<dyn DeviceSigner>,String>{
+        let reply=call(json!({"operation":"public","wrapped":hex::encode(&wrapped)}))?;
+        Ok(Box::new(WrappedSigner{wrapped,public:public(&reply)?}))
+    }
+    pub(super) fn enroll(home:&Path)->Result<[u8;16],String>{
+        use std::os::unix::fs::OpenOptionsExt;
+        let reply=call(json!({"operation":"enroll"}))?;
+        let key=public(&reply)?;
+        let wrapped=hex::decode(field(&reply,"wrapped")?).map_err(|_|"invalid wrapped enclave data")?;
+        if wrapped.is_empty()||wrapped.len()>1900{return Err("invalid wrapped enclave data".into());}
+        let id=protocol::device_id(&key).map_err(|e|e.to_string())?;
+        // Verify restoration before persisting the device-bound encrypted blob.
+        if load(wrapped.clone())?.public_key()!=key{return Err("Secure Enclave restoration mismatch".into());}
+        let path=store::device_signer_path(home,&id);
+        fs::create_dir_all(path.parent().ok_or("missing signer path")?).map_err(|_|"could not create signer directory")?;
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|_|"could not create wrapped signer descriptor")?;
+        writeln!(file,"{MACOS_WRAPPED_BACKEND} {}",hex::encode(wrapped)).and_then(|_|file.sync_all()).map_err(|_|"could not persist wrapped signer descriptor")?;
+        Ok(id)
+    }
+}
+#[cfg(target_os="macos")]
+pub fn enroll_macos_wrapped_beta(home:&Path)->Result<[u8;16],String>{wrapped_macos::enroll(home)}
