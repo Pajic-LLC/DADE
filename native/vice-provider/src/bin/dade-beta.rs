@@ -11,7 +11,17 @@ fn main(){
     })();
     match result{
         Ok(value)=>println!("{}",value),
-        Err(_)=>{eprintln!("Deeds activation operation failed");std::process::exit(1);}
+        Err(error)=>{
+            // Only fixed codes leave the native process, never paths, keys or raw OS errors.
+            let code=if error.contains("hardware unavailable"){"hardware-unavailable"}
+                else if error.contains("enrollment failed")||error.contains("create Secure Enclave"){"enrollment-failed"}
+                else if error.contains("restoration")||error.contains("load Secure Enclave"){"restore-failed"}
+                else if error.contains("signing failed"){"signing-failed"}
+                else if error.contains("helper"){"helper-unavailable"}
+                else if error.contains("Keychain")||error.contains("protected retail state"){"protected-state-failed"}
+                else{"native-verification-failed"};
+            println!("{}",serde_json::json!({"error":code}));std::process::exit(1);
+        }
     }
 }
 #[cfg(not(any(target_os="macos",target_os="windows")))]
