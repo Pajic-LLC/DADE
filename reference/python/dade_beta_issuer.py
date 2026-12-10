@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS grants (
  terms BLOB NOT NULL, owner BLOB, revoked INTEGER NOT NULL DEFAULT 0,
  deed BLOB, deed_id BLOB, deed_credential BLOB, code_ends INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_grants (
+ grant_id BLOB PRIMARY KEY REFERENCES grants(id), subject TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS account_grants_subject ON account_grants(subject);
 CREATE TABLE IF NOT EXISTS devices (
  grant_id BLOB NOT NULL REFERENCES grants(id), device BLOB NOT NULL,
  sequence INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0,
@@ -75,7 +79,7 @@ class BetaIssuer:
         return sign_map(payload, self.credential.signing_public_key, self.signer)
 
     def issue_invite(self, asset, platforms, ends, max_devices, terms_sha256,
-                     redemption_seconds=7*86400):
+                     redemption_seconds=7*86400, *, account_subject=None):
         now = self.now()
         require(isinstance(asset, str) and 0 < len(asset) <= 255 and asset.isascii()
                 and asset[0].isalnum() and all(c.isalnum() or c in ".-_" for c in asset),
@@ -88,12 +92,15 @@ class BetaIssuer:
         require(isinstance(terms_sha256, bytes) and len(terms_sha256) == 32, "invalid terms hash")
         require(type(redemption_seconds) is int and 0 < redemption_seconds <= 30*86400,
                 "invalid redemption duration")
+        require(account_subject is None or (isinstance(account_subject,str) and 1<=len(account_subject)<=160 and account_subject.isascii()), "invalid account reference")
         code = secrets.token_urlsafe(32)
         grant = secrets.token_bytes(16)
         with self.transaction():
             self.db.execute("INSERT INTO grants(id,code_hash,asset,platforms,ends,max_devices,terms,code_ends) VALUES(?,?,?,?,?,?,?,?)",
                 (grant, hashlib.sha256(code.encode()).digest(), asset, ",".join(platforms),
                  ends, max_devices, terms_sha256, min(ends,now+redemption_seconds)))
+            if account_subject is not None:
+                self.db.execute("INSERT INTO account_grants VALUES(?,?)",(grant,account_subject))
         return grant, code
 
     def challenge(self, grant_id):
@@ -107,7 +114,7 @@ class BetaIssuer:
         return nonce
 
     def activate(self, grant_id, nonce, anchor_pem, controller_raw, device_raw, proof,
-                 *, code=None, platform):
+                 *, code=None, platform, account_subject=None):
         """First activation consumes the code; later devices require the same owner
         chain and fresh proof. Each nonce is usable only for its original grant.
         """
@@ -131,10 +138,16 @@ class BetaIssuer:
                     "device not active")
             verify_device_proof(proof,device_key,nonce,row["asset"],1,owner,device[5])
 
+            binding=self.db.execute("SELECT subject FROM account_grants WHERE grant_id=?",(grant_id,)).fetchone()
+            if account_subject is not None:
+                require(binding is not None and binding["subject"]==account_subject and code is None,"account grant mismatch")
             if row["owner"] is None:
-                require(now < row["code_ends"] and isinstance(code,str) and len(code) <= 128
-                        and secrets.compare_digest(hashlib.sha256(code.encode()).digest(),row["code_hash"]),
-                        "invalid redemption code")
+                if binding is not None:
+                    require(account_subject is not None and binding["subject"]==account_subject,"account authentication required")
+                else:
+                    require(account_subject is None and now < row["code_ends"] and isinstance(code,str) and len(code) <= 128
+                            and secrets.compare_digest(hashlib.sha256(code.encode()).digest(),row["code_hash"]),
+                            "invalid redemption code")
                 deed_id = secrets.token_bytes(16)
                 rights = {1:1,2:1,3:True,4:False,5:False,6:False,
                           7:row["platforms"].split(","),8:row["ends"]}

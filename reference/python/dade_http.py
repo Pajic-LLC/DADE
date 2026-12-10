@@ -62,7 +62,7 @@ def read_json(environ):
     return json.loads(raw,object_pairs_hook=unique)
 
 class Service:
-    def __init__(self, factory, admin_token, clock=time.time, terms_sha256=None, *, assets):
+    def __init__(self, factory, admin_token, clock=time.time, terms_sha256=None, *, assets, account_auth=None):
         if not isinstance(admin_token,str) or len(admin_token)<43: raise ValueError("strong admin token required")
         if not isinstance(terms_sha256,bytes) or len(terms_sha256)!=32: raise ValueError("approved terms hash required")
         self.factory=factory
@@ -71,6 +71,7 @@ class Service:
         self.terms=terms_sha256
         if not assets or not all(valid_asset(a) for a in assets): raise ValueError("configured asset allowlist required")
         self.assets=frozenset(assets)
+        self.account_auth=account_auth
 
     def respond(self,start,status,payload):
         body=json.dumps(wire(payload),separators=(",",":")).encode()
@@ -86,7 +87,7 @@ class Service:
         admin=path.startswith("/v1/admin/")
         if admin and not hmac.compare_digest(env.get("HTTP_AUTHORIZATION",""),"Bearer "+self.token):
             return self.respond(start,"401 Unauthorized",{"error":"Unauthorized"})
-        if path not in {"/v1/admin/grants","/v1/admin/revoke","/v1/admin/devices","/v1/challenge","/v1/activate"}:
+        if path not in {"/v1/admin/grants","/v1/admin/revoke","/v1/admin/devices","/v1/challenge","/v1/activate","/v1/account/challenge","/v1/account/activate"}:
             return self.respond(start,"404 Not Found",{"error":"Unknown endpoint"})
         issuer=None
         try:
@@ -98,7 +99,7 @@ class Service:
             if not admin and not self.rate(issuer,"global",300):
                 return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
             if path=="/v1/admin/grants" and method=="GET":
-                rows=issuer.db.execute("SELECT id,asset,platforms,ends,max_devices,owner,revoked,code_ends FROM grants ORDER BY ends DESC LIMIT 500").fetchall()
+                rows=issuer.db.execute("SELECT g.id,g.asset,g.platforms,g.ends,g.max_devices,g.owner,g.revoked,g.code_ends,a.subject AS account_subject FROM grants g LEFT JOIN account_grants a ON a.grant_id=g.id ORDER BY g.ends DESC LIMIT 500").fetchall()
                 return self.respond(start,"200 OK",{"grants":[dict(row) for row in rows]})
             if method!="POST":
                 return self.respond(start,"405 Method Not Allowed",{"error":"Method not allowed"})
@@ -107,14 +108,16 @@ class Service:
                 actor=env.get("HTTP_X_DEEDS_ACTOR","")
                 if not re.fullmatch(r"[A-Za-z0-9:_-]{1,80}",actor): raise ValueError("invalid administrator identity")
                 if path=="/v1/admin/grants":
-                    fields(body,("asset","days","max_devices","platforms"))
+                    fields(body,("asset","days","max_devices","platforms"),("account_subject",))
+                    subject=body.get("account_subject")
+                    if "account_subject" in body and (self.account_auth is None or not isinstance(subject,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,160}",subject)): raise ValueError("invalid account assignment")
                     if not valid_asset(body["asset"]) or body["asset"] not in self.assets: raise ValueError("asset not configured")
                     days=body["days"]
                     if type(days) is not int or not 1<=days<=90: raise ValueError("invalid beta duration")
                     grant,code=issuer.issue_invite(body["asset"],body["platforms"],int(self.clock())+days*86400,
-                                                   body["max_devices"],self.terms)
+                                                   body["max_devices"],self.terms,account_subject=subject)
                     self.audit(issuer,actor,"issue",grant)
-                    return self.respond(start,"201 Created",{"id":grant,"key":code})
+                    return self.respond(start,"201 Created",{"id":grant,**({"key":code} if subject is None else {"account_subject":subject})})
                 if path=="/v1/admin/revoke":
                     fields(body,("grant",),("device",))
                     grant=unhex(body["grant"],16)
@@ -130,6 +133,22 @@ class Service:
                     fields(body,("grant",))
                     rows=issuer.db.execute("SELECT device,sequence,revoked FROM devices WHERE grant_id=?",(unhex(body["grant"],16),))
                     return self.respond(start,"200 OK",{"devices":[dict(row) for row in rows]})
+            account=None
+            if path.startswith("/v1/account/"):
+                if self.account_auth is None: return self.respond(start,"503 Service Unavailable",{"error":"Account activation unavailable"})
+                account=self.account_auth(env.get("HTTP_AUTHORIZATION",""))
+                if not isinstance(account,str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,160}",account):
+                    return self.respond(start,"401 Unauthorized",{"error":"Sign in required"})
+                if not self.rate(issuer,"account:"+hashlib.sha256(account.encode()).hexdigest(),12):
+                    return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
+            if path=="/v1/account/challenge":
+                fields(body,("asset",))
+                asset=body["asset"]
+                if not valid_asset(asset) or asset not in self.assets: raise VerificationError("activation denied")
+                rows=issuer.db.execute("SELECT g.id FROM grants g JOIN account_grants a ON a.grant_id=g.id WHERE a.subject=? AND g.asset=? AND g.revoked=0 AND g.ends>? ORDER BY g.ends DESC LIMIT 2",(account,asset,int(self.clock()))).fetchall()
+                if len(rows)!=1: raise VerificationError("activation denied")
+                grant=rows[0]["id"]
+                return self.respond(start,"200 OK",{"grant":grant,"challenge":issuer.challenge(grant)})
             if path=="/v1/challenge":
                 fields(body,("asset",),("grant","code"))
                 asset=body["asset"]
@@ -139,7 +158,7 @@ class Service:
                     code=body["code"]
                     if not valid_code(code): raise VerificationError("activation denied")
                     digest=hashlib.sha256(code.encode()).digest()
-                    row=issuer.db.execute("SELECT id,owner,code_ends FROM grants WHERE code_hash=? AND asset=?",(digest,asset)).fetchone()
+                    row=issuer.db.execute("SELECT id,owner,code_ends FROM grants WHERE code_hash=? AND asset=? AND NOT EXISTS(SELECT 1 FROM account_grants WHERE grant_id=grants.id)",(digest,asset)).fetchone()
                     if row is None or (row["owner"] is None and int(self.clock())>=row["code_ends"]):
                         raise VerificationError("activation denied")
                     grant=row["id"]
@@ -150,7 +169,7 @@ class Service:
                 if not self.rate(issuer,"grant:"+grant.hex(),12):
                     return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
                 return self.respond(start,"200 OK",{"grant":grant,"challenge":issuer.challenge(grant)})
-            if path=="/v1/activate":
+            if path in ("/v1/activate","/v1/account/activate"):
                 fields(body,("asset","grant","challenge","anchor","controller","device","proof","platform"),("code",))
                 if not valid_asset(body["asset"]) or body["asset"] not in self.assets: raise VerificationError("activation denied")
                 grant=unhex(body["grant"],16)
@@ -159,7 +178,7 @@ class Service:
                 if issuer.db.execute("SELECT 1 FROM grants WHERE id=? AND asset=?",(grant,body["asset"])).fetchone() is None: raise VerificationError("activation denied")
                 result=issuer.activate(grant,unhex(body["challenge"],32),unhex(body["anchor"]),
                     unhex(body["controller"]),unhex(body["device"]),unhex(body["proof"]),
-                    code=body.get("code"),platform=body["platform"])
+                    code=body.get("code"),platform=body["platform"],account_subject=account)
                 return self.respond(start,"200 OK",{"grant":result.grant_id,"deed":result.deed,
                     "signing_credential":result.signing_credential,"lease":result.lease,
                     "lease_signing_credential":result.lease_signing_credential})
@@ -189,6 +208,10 @@ def from_environment():
         raise ValueError("persistent absolute database path required")
     root=Path(os.environ["DEEDS_ROOT_PEM"]).read_bytes()
     credential=Path(os.environ["DEEDS_SIGNING_CREDENTIAL"]).read_bytes()
+    account_auth=None
+    if os.environ.get("DEEDS_ID_CLIENT_ID"):
+        from dade_id_account import IDAccountAuth
+        account_auth=IDAccountAuth(os.environ["DEEDS_ID_CLIENT_ID"])
     if os.environ.get("DEEDS_KMS_SIGNING_KEY"):
         from dade_kms import KmsSigner
         import boto3
@@ -201,7 +224,7 @@ def from_environment():
         if signer.public_key.public_numbers()!=verified.signing_public_key.public_numbers():
             raise ValueError("KMS key does not match issuer signing credential")
         return Service(lambda:BetaIssuer(database,root,credential,signer.sign),
-                       os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32),assets=os.environ["DEEDS_ASSETS"].split(","))
+                       os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32),assets=os.environ["DEEDS_ASSETS"].split(","),account_auth=account_auth)
     endpoint=os.environ["DEEDS_SIGNER_URL"]
     from urllib.parse import urlsplit
     parsed=urlsplit(endpoint)
@@ -223,4 +246,4 @@ def from_environment():
             if len(signature)!=64: raise ValueError("invalid signer response")
             return signature
     return Service(lambda:BetaIssuer(database,root,credential,sign),
-                   os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32),assets=os.environ["DEEDS_ASSETS"].split(","))
+                   os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32),assets=os.environ["DEEDS_ASSETS"].split(","),account_auth=account_auth)

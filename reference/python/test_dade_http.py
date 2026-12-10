@@ -12,13 +12,14 @@ class HttpTests(unittest.TestCase):
         self.token="x"*64
         path=str(Path(self.tmp.name)/"issuer.db")
         self.service=Service(lambda:BetaIssuer(path,pem(ISSUER_ROOT),signing_credential(),sign,lambda:1700),
-                             self.token,clock=lambda:1700,terms_sha256=b"t"*32,assets=["org.example.editor","org.example.game"])
+                             self.token,clock=lambda:1700,terms_sha256=b"t"*32,assets=["org.example.editor","org.example.game"],account_auth=lambda h: {"Bearer owner":"id:owner","Bearer other":"id:other"}.get(h))
     def tearDown(self): self.tmp.cleanup()
-    def call(self,path,body=None,auth=False):
+    def call(self,path,body=None,auth=False,bearer=None):
         raw=json.dumps(body).encode() if body is not None else b""
         env={"REQUEST_METHOD":"POST" if body is not None else "GET","PATH_INFO":path,"CONTENT_TYPE":"application/json",
             "CONTENT_LENGTH":str(len(raw)),"wsgi.input":io.BytesIO(raw),"HTTP_X_DEEDS_ACTOR":"tester"}
         if auth: env["HTTP_AUTHORIZATION"]="Bearer "+self.token
+        if bearer: env["HTTP_AUTHORIZATION"]="Bearer "+bearer
         statuses=[]
         result=b"".join(self.service(env,lambda status,headers:statuses.append(status)))
         return statuses[0],json.loads(result)
@@ -68,3 +69,24 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(status.startswith("200"),status)
         self.assertEqual(first["deed"],second["deed"])
         self.assertNotEqual(first["lease"],second["lease"])
+
+    def test_account_grant_is_not_a_bearer_invitation(self):
+        asset="org.example.game"
+        status,issued=self.call("/v1/admin/grants",{"asset":asset,"days":1,"max_devices":1,"platforms":["windows"],"account_subject":"id:owner"},True)
+        self.assertTrue(status.startswith("201"))
+        self.assertNotIn("key",issued)
+        grant=issued["id"]
+        self.assertTrue(self.call("/v1/account/challenge",{"asset":asset})[0].startswith("401"))
+        self.assertTrue(self.call("/v1/account/challenge",{"asset":asset},bearer="other")[0].startswith("400"))
+        self.assertTrue(self.call("/v1/challenge",{"asset":asset,"grant":grant})[0].startswith("400"))
+        status,c=self.call("/v1/account/challenge",{"asset":asset},bearer="owner")
+        self.assertTrue(status.startswith("200"))
+        proof=sign_payload({1:1,2:bytes.fromhex(c["challenge"]),3:asset,4:1,
+            5:owner_id(OWNER_ANCHOR.public_key()),6:device_id(DEVICE.public_key())},DEVICE)
+        body={"asset":asset,"grant":grant,"challenge":c["challenge"],"anchor":pem(OWNER_ANCHOR).hex(),
+            "controller":controller_credential().hex(),"device":device_authorization().hex(),"proof":proof.hex(),"platform":"windows"}
+        self.assertTrue(self.call("/v1/activate",body)[0].startswith("400"))
+        self.assertTrue(self.call("/v1/account/activate",body,bearer="other")[0].startswith("400"))
+        self.assertTrue(self.call("/v1/account/activate",body,bearer="owner")[0].startswith("200"))
+        self.assertTrue(self.call("/v1/account/activate",body,bearer="owner")[0].startswith("400"))
+        self.assertTrue(self.call("/v1/challenge",{"asset":asset,"grant":grant})[0].startswith("200"))
