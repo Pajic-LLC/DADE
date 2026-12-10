@@ -22,3 +22,5 @@ credentials and monitoring. The admin Pages proxy gets the matching bearer
 secret and HTTPS service origin; Chomp gets only root public key and issuer pin.
 Deployment requires real account access, approved terms, signer provisioning
 and physical enrollment testing; no production resources were created by this PR.
+
+Set DEEDS_ASSETS to the comma-separated allowlist of your own asset identifiers. For Pajić's initial deployment this is us.pajic.chomp; independent issuers choose their own identifiers. No Pajić-operated service is required by DADE.

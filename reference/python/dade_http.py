@@ -20,7 +20,13 @@ from dade_verify import VerificationError
 MAX_BODY = 560_000
 HEX = re.compile(r"[0-9a-f]+\Z")
 CODE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
-ASSET = "us.pajic.chomp"
+ASSET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}\Z")
+
+def valid_asset(value):
+    return isinstance(value,str) and ASSET.fullmatch(value) is not None and value not in (".","..")
+
+def valid_code(value):
+    return isinstance(value,str) and CODE.fullmatch(value) is not None and base64.urlsafe_b64encode(base64.urlsafe_b64decode(value+"=")).decode().rstrip("=")==value
 
 def unhex(value, size=None, maximum=65536):
     if not isinstance(value,str) or not 0<len(value)<=2*maximum or len(value)%2 or not HEX.fullmatch(value):
@@ -56,13 +62,15 @@ def read_json(environ):
     return json.loads(raw,object_pairs_hook=unique)
 
 class Service:
-    def __init__(self, factory, admin_token, clock=time.time, terms_sha256=None):
+    def __init__(self, factory, admin_token, clock=time.time, terms_sha256=None, *, assets):
         if not isinstance(admin_token,str) or len(admin_token)<43: raise ValueError("strong admin token required")
         if not isinstance(terms_sha256,bytes) or len(terms_sha256)!=32: raise ValueError("approved terms hash required")
         self.factory=factory
         self.token=admin_token
         self.clock=clock
         self.terms=terms_sha256
+        if not assets or not all(valid_asset(a) for a in assets): raise ValueError("configured asset allowlist required")
+        self.assets=frozenset(assets)
 
     def respond(self,start,status,payload):
         body=json.dumps(wire(payload),separators=(",",":")).encode()
@@ -99,13 +107,14 @@ class Service:
                 actor=env.get("HTTP_X_DEEDS_ACTOR","")
                 if not re.fullmatch(r"[A-Za-z0-9:_-]{1,80}",actor): raise ValueError("invalid administrator identity")
                 if path=="/v1/admin/grants":
-                    fields(body,("days","max_devices","platforms"))
+                    fields(body,("asset","days","max_devices","platforms"))
+                    if not valid_asset(body["asset"]) or body["asset"] not in self.assets: raise ValueError("asset not configured")
                     days=body["days"]
                     if type(days) is not int or not 1<=days<=90: raise ValueError("invalid beta duration")
-                    grant,code=issuer.issue_invite(ASSET,body["platforms"],int(self.clock())+days*86400,
+                    grant,code=issuer.issue_invite(body["asset"],body["platforms"],int(self.clock())+days*86400,
                                                    body["max_devices"],self.terms)
                     self.audit(issuer,actor,"issue",grant)
-                    return self.respond(start,"201 Created",{"id":grant,"key":"CHOMP-"+grant.hex()+"-"+code})
+                    return self.respond(start,"201 Created",{"id":grant,"key":code})
                 if path=="/v1/admin/revoke":
                     fields(body,("grant",),("device",))
                     grant=unhex(body["grant"],16)
@@ -122,22 +131,32 @@ class Service:
                     rows=issuer.db.execute("SELECT device,sequence,revoked FROM devices WHERE grant_id=?",(unhex(body["grant"],16),))
                     return self.respond(start,"200 OK",{"devices":[dict(row) for row in rows]})
             if path=="/v1/challenge":
-                fields(body,("grant",),("code",))
-                grant=unhex(body["grant"],16)
+                fields(body,("asset",),("grant","code"))
+                asset=body["asset"]
+                if not valid_asset(asset) or asset not in self.assets or ("grant" in body)==("code" in body):
+                    raise VerificationError("activation denied")
+                if "code" in body:
+                    code=body["code"]
+                    if not valid_code(code): raise VerificationError("activation denied")
+                    digest=hashlib.sha256(code.encode()).digest()
+                    row=issuer.db.execute("SELECT id,owner,code_ends FROM grants WHERE code_hash=? AND asset=?",(digest,asset)).fetchone()
+                    if row is None or (row["owner"] is None and int(self.clock())>=row["code_ends"]):
+                        raise VerificationError("activation denied")
+                    grant=row["id"]
+                else:
+                    grant=unhex(body["grant"],16)
+                    row=issuer.db.execute("SELECT owner FROM grants WHERE id=? AND asset=?",(grant,asset)).fetchone()
+                    if row is None or row["owner"] is None: raise VerificationError("activation denied")
                 if not self.rate(issuer,"grant:"+grant.hex(),12):
                     return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
-                row=issuer.db.execute("SELECT owner,code_hash,code_ends FROM grants WHERE id=?",(grant,)).fetchone()
-                if row is None: raise VerificationError("activation denied")
-                if row["owner"] is None:
-                    code=body.get("code")
-                    if not isinstance(code,str) or not CODE.fullmatch(code) or int(self.clock())>=row["code_ends"] or not hmac.compare_digest(hashlib.sha256(code.encode()).digest(),row["code_hash"]):
-                        raise VerificationError("activation denied")
-                return self.respond(start,"200 OK",{"challenge":issuer.challenge(grant)})
+                return self.respond(start,"200 OK",{"grant":grant,"challenge":issuer.challenge(grant)})
             if path=="/v1/activate":
-                fields(body,("grant","challenge","anchor","controller","device","proof","platform"),("code",))
+                fields(body,("asset","grant","challenge","anchor","controller","device","proof","platform"),("code",))
+                if not valid_asset(body["asset"]) or body["asset"] not in self.assets: raise VerificationError("activation denied")
                 grant=unhex(body["grant"],16)
                 if not self.rate(issuer,"activate:"+grant.hex(),10):
                     return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
+                if issuer.db.execute("SELECT 1 FROM grants WHERE id=? AND asset=?",(grant,body["asset"])).fetchone() is None: raise VerificationError("activation denied")
                 result=issuer.activate(grant,unhex(body["challenge"],32),unhex(body["anchor"]),
                     unhex(body["controller"]),unhex(body["device"]),unhex(body["proof"]),
                     code=body.get("code"),platform=body["platform"])
@@ -182,7 +201,7 @@ def from_environment():
         if signer.public_key.public_numbers()!=verified.signing_public_key.public_numbers():
             raise ValueError("KMS key does not match issuer signing credential")
         return Service(lambda:BetaIssuer(database,root,credential,signer.sign),
-                       os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32))
+                       os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32),assets=os.environ["DEEDS_ASSETS"].split(","))
     endpoint=os.environ["DEEDS_SIGNER_URL"]
     from urllib.parse import urlsplit
     parsed=urlsplit(endpoint)
@@ -204,4 +223,4 @@ def from_environment():
             if len(signature)!=64: raise ValueError("invalid signer response")
             return signature
     return Service(lambda:BetaIssuer(database,root,credential,sign),
-                   os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32))
+                   os.environ["DEEDS_ADMIN_TOKEN"],terms_sha256=unhex(os.environ["DEEDS_TERMS_SHA256"],32),assets=os.environ["DEEDS_ASSETS"].split(","))

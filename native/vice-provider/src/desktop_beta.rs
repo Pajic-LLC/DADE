@@ -6,7 +6,11 @@ use rand_core::{OsRng,RngCore};
 use serde_json::{Value as Json,json};
 use crate::{device_signer,protocol,store,protected_state,verify_temporary_retail,TemporaryPolicy,DecisionCode};
 
-const ASSET: &str = "us.pajic.chomp";
+fn asset_id(input:&Json)->Result<&str,String>{
+    let asset=field(input,"asset")?;
+    if asset.is_empty()||asset.len()>255||!asset.as_bytes()[0].is_ascii_alphanumeric()||!asset.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c)){return Err("invalid asset ID".into());}
+    Ok(asset)
+}
 fn random<const N:usize>() -> [u8;N] { let mut bytes=[0u8;N]; OsRng.fill_bytes(&mut bytes); bytes }
 fn field<'a>(v:&'a Json,k:&str)->Result<&'a str,String>{v.get(k).and_then(Json::as_str).ok_or_else(||format!("missing {k}"))}
 fn bytes(v:&Json,k:&str,max:usize)->Result<Vec<u8>,String>{
@@ -100,24 +104,25 @@ fn chain(home:&Path,now:u64)->Result<(Vec<u8>,Vec<u8>,Vec<u8>,[u8;16],[u8;16]),S
     Ok((anchor_pem,controller_raw,device_raw,owner,device_id))
 }
 fn platform()->&'static str{if cfg!(target_os="macos"){"macos"}else{"windows"}}
-fn verify(home:&Path,pin:[u8;16],now:u64,input:&Json)->Json{
+fn verify(home:&Path,pin:[u8;16],now:u64,asset:&str,input:&Json)->Json{
     let mut policy=TemporaryPolicy{now,minimum_sequence:input.get("minimum_sequence").and_then(Json::as_u64).unwrap_or(0),
         last_seen_time:input.get("last_seen_time").and_then(Json::as_u64).unwrap_or(0),accepted_sequence:0,accepted_expiry:0};
-    let result=verify_temporary_retail(home,ASSET,platform(),pin,&mut policy);
+    let result=verify_temporary_retail(home,asset,platform(),pin,&mut policy);
     json!({"allowed":result==DecisionCode::Owned,"decision":result as u32,"sequence":policy.accepted_sequence,"expires":policy.accepted_expiry})
 }
 pub fn run(home:&Path,input:&Json)->Result<Json,String>{
     if !home.is_absolute(){return Err("absolute canonical profile path required".into());}
+    let asset_id=asset_id(input)?;
     let pin=fixed(input,"issuer")?;
     let now=crate::now_unix()?;
     match field(input,"operation")?{
-        "verify"=>Ok(verify(home,pin,now,input)),
+        "verify"=>Ok(verify(home,pin,now,asset_id,input)),
         "prepare"=>{
             let _lock=protected_state::lock(home)?;
             let challenge=fixed(input,"challenge")?;
             let (anchor,controller,authorization,owner,device)=chain(home,now)?;
             let signer=load(home,&device)?;
-            let proof=device_signer::sign_device_proof(signer.as_ref(),challenge,ASSET,owner,device)?;
+            let proof=device_signer::sign_device_proof(signer.as_ref(),challenge,asset_id,owner,device)?;
             Ok(json!({"anchor":hex::encode(anchor),"controller":hex::encode(controller),"device":hex::encode(authorization),
                 "proof":hex::encode(proof),"platform":platform()}))
         }
@@ -135,13 +140,13 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
                 let (_,_,_,owner,device)=chain(home,now)?;
                 let signing=protocol::verify_signing_credential(&signing_raw,&public,pin).map_err(|e|e.to_string())?;
                 let deed=protocol::verify_deed(&deed_raw,&signing.signing_public_key).map_err(|e|e.to_string())?;
-                if deed.asset_id!=ASSET||deed.issuer_id!=pin||deed.owner_id!=owner||deed.rights.use_mode!=1
+                if deed.asset_id!=asset_id||deed.issuer_id!=pin||deed.owner_id!=owner||deed.rights.use_mode!=1
                     ||deed.issued_at<signing.valid_from||deed.issued_at>signing.valid_until{return Err("deed binding mismatch".into());}
                 let lease_signing=protocol::verify_signing_credential(&lease_credential_raw,&public,pin).map_err(|e|e.to_string())?;
                 let lease_key=format!("lease/{}/{}/{}",hex::encode(pin),hex::encode(deed.deed_id),hex::encode(device));
                 let mark=protected_state::read(&lease_key)?.unwrap_or(protected_state::Mark{sequence:0,time:0});
                 protocol::verify_temporary_lease(&lease_raw,&lease_signing,&deed,device,now,mark.sequence,mark.time).map_err(|e|e.to_string())?;
-                let asset=store::asset_root(home,ASSET);
+                let asset=store::asset_root(home,asset_id);
                 atomic(&store::issuer_root(home,&pin).join("root.pem"),&root)?;
                 hexfile(&asset.join("issuer-id.hex"),&pin)?;
                 hexfile(&asset.join("signing-credential.hex"),&signing_raw)?;
@@ -149,7 +154,7 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
                 hexfile(&asset.join("deed.hex"),&deed_raw)?;
                 hexfile(&asset.join("lease.hex"),&lease_raw)?;
             }
-            Ok(verify(home,pin,now,input))
+            Ok(verify(home,pin,now,asset_id,input))
         }
         _=>Err("unknown beta activation operation".into())
     }
