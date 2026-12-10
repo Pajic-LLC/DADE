@@ -661,6 +661,8 @@ pub fn verify_issuer_trust_snapshot(
 #[derive(Debug, Clone)]
 pub struct ControllerCredential {
     pub controller_id: [u8; 16],
+    pub issued_at: u64,
+    pub expires_at: Option<u64>,
     pub public_key: PublicKey,
     pub scopes: HashSet<u64>,
 }
@@ -698,14 +700,15 @@ pub fn verify_controller_credential(
         }
     }
     let issued_at = as_u64(required_int(entries, 7, "controller credential")?, "controller issued_at")?;
-    if let Some(value) = get_int(entries, 8) {
-        let expires_at = as_u64(value, "controller expires_at")?;
-        if expires_at < issued_at {
-            return Err(error("controller expires_at precedes issued_at"));
-        }
+    let expires_at = get_int(entries, 8)
+        .map(|value| as_u64(value, "controller expires_at")).transpose()?;
+    if expires_at.is_some_and(|expiry| expiry < issued_at) {
+        return Err(error("controller expires_at precedes issued_at"));
     }
     Ok(ControllerCredential {
         controller_id: claimed_controller,
+        issued_at,
+        expires_at,
         public_key,
         scopes,
     })
@@ -714,6 +717,8 @@ pub fn verify_controller_credential(
 #[derive(Debug, Clone)]
 pub struct DeviceAuthorization {
     pub device_id: [u8; 16],
+    pub issued_at: u64,
+    pub expires_at: Option<u64>,
     pub public_key: PublicKey,
     pub scopes: HashSet<u64>,
 }
@@ -756,14 +761,15 @@ pub fn verify_device_authorization(
         }
     }
     let issued_at = as_u64(required_int(entries, 8, "device authorization")?, "device issued_at")?;
-    if let Some(value) = get_int(entries, 9) {
-        let expires_at = as_u64(value, "device expires_at")?;
-        if expires_at < issued_at {
-            return Err(error("device expires_at precedes issued_at"));
-        }
+    let expires_at = get_int(entries, 9)
+        .map(|value| as_u64(value, "device expires_at")).transpose()?;
+    if expires_at.is_some_and(|expiry| expiry < issued_at) {
+        return Err(error("device expires_at precedes issued_at"));
     }
     Ok(DeviceAuthorization {
         device_id: claimed_device,
+        issued_at,
+        expires_at,
         public_key,
         scopes,
     })

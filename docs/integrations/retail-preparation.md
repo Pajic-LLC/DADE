@@ -14,7 +14,7 @@ This is a development interface, not a production security certification.
 ## Release gates
 
 1. Implement platform-protected trust high-water marks and time/lease handling; handle backup rollback and concurrency.
-2. Enforce controller/device credential validity windows and complete rights evaluation consistently across reference and native verification.
+2. Controller/device validity windows now enforced in reference and native launch paths. Complete rights evaluation and trusted time/rollback handling remain open.
 3. Validate physical macOS and Windows hardware enrollment and cross-device offline pairing; test reinstall and recovery without the issuer.
 4. Implement an independently reviewed issuer/activation service, redemption replay protection and signed lease renewal; test revoked, expired and copied credentials.
 5. Freeze an application-neutral SDK contract, package signed libraries, complete independent security and legal/IP review. Transfer/gifting/lending remain behind their existing roadmap gates.

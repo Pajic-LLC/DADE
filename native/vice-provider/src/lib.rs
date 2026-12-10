@@ -443,6 +443,13 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::OwnerProofFailed, error.0),
     };
+    let now = match now_unix() {
+        Ok(value) => value,
+        Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
+    };
+    if now < controller.issued_at || controller.expires_at.is_some_and(|expiry| now > expiry) {
+        return Decision::deny(DecisionCode::OwnerProofFailed, "controller credential is outside its validity window");
+    }
     if !controller
         .scopes
         .contains(&CONTROLLER_SCOPE_AUTHORIZE_DEVICES)
@@ -476,6 +483,11 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::DeviceNotAuthorized, error.0),
     };
+    if now < device.issued_at || device.expires_at.is_some_and(|expiry| now > expiry)
+        || device.issued_at < controller.issued_at
+        || controller.expires_at.is_some_and(|expiry| device.issued_at > expiry) {
+        return Decision::deny(DecisionCode::DeviceNotAuthorized, "device authorization is outside its validity window");
+    }
     if !device.scopes.contains(&DEVICE_SCOPE_USE_OWNED_ASSETS) {
         return Decision::deny(
             DecisionCode::DeviceNotAuthorized,
@@ -660,7 +672,7 @@ mod tests {
 
     #[test]
     fn retail_rejects_unpinned_issuer_and_file_signer() {
-        let home = fixture_root().join("owned-abi");
+        let home = fixture_root().join("retail-strict");
         let asset = "com.pajic.vice";
         let issuer = store::read_fixed_hex::<16>(
             &store::asset_root(&home, asset).join("issuer-id.hex")).unwrap();

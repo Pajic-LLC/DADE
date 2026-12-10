@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import time
 
 from cryptography.hazmat.primitives import serialization
 
@@ -216,6 +217,10 @@ def can_use(
     except VerificationError as exc:
         return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, str(exc))
 
+    now = int(time.time()) if evaluation_time is None else evaluation_time
+    if now < controller[7] or (8 in controller and now > controller[8]):
+        return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, "controller credential is outside its validity window")
+
     controller_scopes = set(controller[6])
     if CONTROLLER_SCOPE_AUTHORIZE_DEVICES not in controller_scopes:
         return _deny(
@@ -242,6 +247,10 @@ def can_use(
         )
     except VerificationError as exc:
         return _deny(DecisionCode.DEVICE_NOT_AUTHORIZED, asset_id, str(exc))
+
+    if (now < device[8] or (9 in device and now > device[9])
+            or device[8] < controller[7] or (8 in controller and device[8] > controller[8])):
+        return _deny(DecisionCode.DEVICE_NOT_AUTHORIZED, asset_id, "device authorization is outside its validity window")
 
     device_scopes = set(device[7])
     if DEVICE_SCOPE_USE_OWNED_ASSETS not in device_scopes:

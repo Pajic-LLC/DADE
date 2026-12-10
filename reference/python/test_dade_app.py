@@ -95,7 +95,7 @@ def deed(*, personal_devices: bool = True, platforms: list[str] | None = None) -
     )
 
 
-def controller_credential() -> bytes:
+def controller_credential(*, expires_at: int | None = None) -> bytes:
     return sign_payload(
         {
             1: 1,
@@ -105,12 +105,13 @@ def controller_credential() -> bytes:
             5: public_key_to_cose(CONTROLLER.public_key()),
             6: [1, 2],
             7: 1200,
+            **({8: expires_at} if expires_at is not None else {}),
         },
         OWNER_ANCHOR,
     )
 
 
-def device_authorization() -> bytes:
+def device_authorization(*, expires_at: int | None = None) -> bytes:
     return sign_payload(
         {
             1: 1,
@@ -121,6 +122,7 @@ def device_authorization() -> bytes:
             6: public_key_to_cose(DEVICE.public_key()),
             7: [1],
             8: 1300,
+            **({9: expires_at} if expires_at is not None else {}),
         },
         CONTROLLER,
     )
@@ -238,6 +240,17 @@ class ApplicationVerificationTests(unittest.TestCase):
         result = can_use(ASSET_ID, artifacts(), CHALLENGE, platform="macos")
         self.assertFalse(result.allowed)
         self.assertEqual(result.code, DecisionCode.RIGHT_NOT_GRANTED)
+
+    def test_expired_controller_and_device_are_rejected(self) -> None:
+        for field, value, code in (
+            ("controller_credential", controller_credential(expires_at=2000), DecisionCode.OWNER_PROOF_FAILED),
+            ("device_authorization", device_authorization(expires_at=2000), DecisionCode.DEVICE_NOT_AUTHORIZED),
+        ):
+            with self.subTest(field=field):
+                local = replace(artifacts(), **{field: value})
+                self.assertTrue(can_use(ASSET_ID, local, CHALLENGE, platform="windows", evaluation_time=2000).allowed)
+                result = can_use(ASSET_ID, local, CHALLENGE, platform="windows", evaluation_time=2001)
+                self.assertEqual(result.code, code)
 
     def test_missing_remembered_trust_snapshots_are_rejected(self) -> None:
         for field in ("remembered_owner_trust_sequence", "remembered_issuer_trust_sequence"):

@@ -62,6 +62,8 @@ def write_home(
     remembered_owner_sequence: int | None = None,
     remembered_issuer_sequence: int | None = None,
     device_key=DEVICE,
+    controller_expires_at: int | None = None,
+    device_expires_at: int | None = None,
 ) -> None:
     issuer = issuer_id(ISSUER_ROOT.public_key())
     owner = owner_id(OWNER_ANCHOR.public_key())
@@ -83,8 +85,8 @@ def write_home(
     owner_root = root / "owners" / owner.hex()
     owner_root.mkdir(parents=True, exist_ok=True)
     (owner_root / "anchor.pem").write_bytes(pem(OWNER_ANCHOR))
-    write_hex(owner_root / "controller.hex", controller_credential())
-    write_hex(owner_root / "device-authorization.hex", device_authorization())
+    write_hex(owner_root / "controller.hex", controller_credential(expires_at=controller_expires_at))
+    write_hex(owner_root / "device-authorization.hex", device_authorization(expires_at=device_expires_at))
     if owner_trust is not None:
         write_hex(owner_root / "snapshot.hex", owner_trust)
 
@@ -166,6 +168,10 @@ def python_expectations() -> list[tuple[str, str, str, str]]:
                 remembered_issuer_trust_sequence=8,
             ),
         ),
+        ("missing-owner-snapshot", ASSET_ID, "windows", replace(base, remembered_owner_trust_sequence=5)),
+        ("missing-issuer-snapshot", ASSET_ID, "windows", replace(base, remembered_issuer_trust_sequence=8)),
+        ("expired-controller", ASSET_ID, "windows", replace(base, controller_credential=controller_credential(expires_at=2000))),
+        ("expired-device", ASSET_ID, "windows", replace(base, device_authorization=device_authorization(expires_at=2000))),
         ("platform-denied", ASSET_ID, "macos", base),
         (
             "bad-device-key",
@@ -193,6 +199,11 @@ def generate(output: Path) -> None:
 
     write_home(output / "owned", deed_bytes=valid, owner_trust=owner_snapshot(4), issuer_trust=issuer_snapshot(7))
     write_home(output / "owned-abi", deed_bytes=valid, owner_trust=owner_snapshot(4), issuer_trust=issuer_snapshot(7))
+    write_home(output / "retail-strict", deed_bytes=valid)
+    write_home(output / "missing-owner-snapshot", deed_bytes=valid, remembered_owner_sequence=5)
+    write_home(output / "missing-issuer-snapshot", deed_bytes=valid, remembered_issuer_sequence=8)
+    write_home(output / "expired-controller", deed_bytes=valid, controller_expires_at=2000)
+    write_home(output / "expired-device", deed_bytes=valid, device_expires_at=2000)
     write_home(output / "missing-deed", deed_bytes=None)
     write_home(output / "wrong-asset", asset_directory=OTHER_ASSET_ID, deed_bytes=valid)
     write_home(output / "bad-deed", deed_bytes=bytes(tampered))
