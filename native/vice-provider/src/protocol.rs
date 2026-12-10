@@ -462,6 +462,46 @@ fn verify_rights(value: &Value) -> Result<Rights> {
     })
 }
 
+pub const MAX_LEASE_SECONDS: u64 = 14 * 86400;
+
+pub struct TemporaryLease {
+    pub sequence: u64,
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+
+pub fn verify_temporary_lease(raw: &[u8], credential: &SigningCredential, deed: &Deed,
+    expected_device: [u8; 16], now: u64, minimum_sequence: u64, last_seen_time: u64)
+    -> Result<TemporaryLease> {
+    if raw.len() > 4096 { return Err(error("invalid lease size")); }
+    let payload = verify_signed_map(raw, &credential.signing_public_key)?;
+    let entries = as_map(&payload, "temporary lease")?;
+    exact_keys(entries, &[1,2,3,4,5,6,7,8,9,10], "temporary lease")?;
+    if as_text(required_int(entries,1,"lease")?, "lease domain", 32)? != "DADE1-TEMPORARY-LEASE"
+        || fixed_bytes::<16>(required_int(entries,2,"lease")?, "issuer")? != deed.issuer_id
+        || fixed_bytes::<16>(required_int(entries,3,"lease")?, "deed")? != deed.deed_id
+        || fixed_bytes::<16>(required_int(entries,4,"lease")?, "owner")? != deed.owner_id
+        || fixed_bytes::<16>(required_int(entries,5,"lease")?, "device")? != expected_device
+        || as_text(required_int(entries,6,"lease")?, "asset",255)? != deed.asset_id {
+        return Err(error("temporary lease binding mismatch"));
+    }
+    let issued_at = as_u64(required_int(entries,7,"lease")?, "issued at")?;
+    let expires_at = as_u64(required_int(entries,8,"lease")?, "expires at")?;
+    let sequence = as_u64(required_int(entries,9,"lease")?, "sequence")?;
+    fixed_bytes::<16>(required_int(entries,10,"lease")?, "lease id")?;
+    let deed_until = deed.rights.use_until.ok_or_else(|| error("lease requires a fixed-time deed"))?;
+    if sequence == 0 || sequence < minimum_sequence || now < last_seen_time {
+        return Err(error("temporary lease or clock rollback"));
+    }
+    if credential.issuer_id != deed.issuer_id || issued_at < deed.issued_at
+        || issued_at < credential.valid_from || issued_at > credential.valid_until
+        || issued_at > now || now >= expires_at || expires_at > deed_until
+        || expires_at > credential.valid_until || expires_at.saturating_sub(issued_at) > MAX_LEASE_SECONDS {
+        return Err(error("temporary lease expired or outside its validity window"));
+    }
+    Ok(TemporaryLease { sequence, issued_at, expires_at })
+}
+
 pub fn verify_deed(raw: &[u8], signing_public_key: &PublicKey) -> Result<Deed> {
     if raw.len() > 64 * 1024 {
         return Err(error("deed exceeds the maximum size"));

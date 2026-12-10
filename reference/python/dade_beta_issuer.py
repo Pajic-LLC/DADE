@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS grants (
  id BLOB PRIMARY KEY, code_hash BLOB UNIQUE NOT NULL, asset TEXT NOT NULL,
  platforms TEXT NOT NULL, ends INTEGER NOT NULL, max_devices INTEGER NOT NULL,
  terms BLOB NOT NULL, owner BLOB, revoked INTEGER NOT NULL DEFAULT 0,
- deed BLOB, deed_id BLOB, code_ends INTEGER NOT NULL
+ deed BLOB, deed_id BLOB, deed_credential BLOB, code_ends INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS devices (
  grant_id BLOB NOT NULL REFERENCES grants(id), device BLOB NOT NULL,
@@ -43,6 +43,7 @@ class Activation:
     deed: bytes
     signing_credential: bytes
     lease: bytes
+    lease_signing_credential: bytes
 
 
 class BetaIssuer:
@@ -138,11 +139,12 @@ class BetaIssuer:
                 rights = {1:1,2:1,3:True,4:False,5:False,6:False,
                           7:row["platforms"].split(","),8:row["ends"]}
                 deed = self.sign({1:1,2:deed_id,3:row["asset"],4:self.issuer,5:owner,6:rights,7:now,8:row["terms"]})
-                self.db.execute("UPDATE grants SET owner=?,deed=?,deed_id=? WHERE id=?",
-                                (owner,deed,deed_id,grant_id))
+                deed_credential = self.credential_raw
+                self.db.execute("UPDATE grants SET owner=?,deed=?,deed_id=?,deed_credential=? WHERE id=?",
+                                (owner,deed,deed_id,deed_credential,grant_id))
             else:
                 require(code is None and row["owner"] == owner, "grant belongs to another owner or code already redeemed")
-                deed, deed_id = row["deed"],row["deed_id"]
+                deed, deed_id, deed_credential = row["deed"],row["deed_id"],row["deed_credential"]
 
             enrolled = self.db.execute("SELECT * FROM devices WHERE grant_id=? AND device=?",
                                        (grant_id,device[5])).fetchone()
@@ -162,7 +164,7 @@ class BetaIssuer:
             self.db.execute("UPDATE devices SET sequence=? WHERE grant_id=? AND device=?",
                             (sequence,grant_id,device[5]))
             self.db.execute("DELETE FROM challenges WHERE nonce=?", (nonce,))
-            return Activation(grant_id,deed,self.credential_raw,lease)
+            return Activation(grant_id,deed,deed_credential,lease,self.credential_raw)
 
     def revoke_grant(self, grant_id):
         with self.transaction():

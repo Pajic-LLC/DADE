@@ -120,8 +120,12 @@ def load_p256_public_key(public_key_pem: bytes) -> ec.EllipticCurvePublicKey:
 
 
 def verify_signed_map(raw: bytes, public_key: ec.EllipticCurvePublicKey) -> Mapping:
+    from io import BytesIO
+    _expect(isinstance(raw, bytes) and 0 < len(raw) <= 65536, "signed credential exceeds size limit")
     try:
-        cose = cbor2.loads(raw)
+        stream = BytesIO(raw)
+        cose = cbor2.CBORDecoder(stream).decode()
+        _expect(not stream.read(1), "trailing signed CBOR bytes")
     except Exception as exc:
         raise VerificationError("invalid signed CBOR") from exc
 
