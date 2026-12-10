@@ -42,7 +42,7 @@ public materials should be backed up separately; rotate operational credentials
 before expiration using a reviewed procedure (not the initial setup script).
 
 The Lambda role has operational-key signing only, a scoped SSM parameter, and
-table/index access. Public requests have edge throttling, Lambda concurrency cap,
+table/index access. Public requests have edge throttling, optional Lambda concurrency reservation,
 body bounds and application-level rate limiting. Per-grant version checks protect
 redemption, renewal and revocation; contention or ambiguous writes fail closed.
 Account uniqueness is transactional. Admin listing uses an eventually consistent
@@ -69,3 +69,17 @@ not replace the root or redeploy a live application stack. It deliberately
 leaves issuance disabled until approved beta terms and the private SSM issuer
 configuration are provided. This also avoids silently accepting legal terms on
 behalf of an operator. A real authenticated AWS execution is still required.
+
+## Recovery from a failed initial deployment
+
+The CloudShell script now defaults to the shared account concurrency pool (no
+reserved concurrency), retaining API throttling and issuer rate limits. On an
+account with a low Lambda concurrency quota, reserving three executions could
+prevent the function from being created. If the original application stack is
+in ROLLBACK_COMPLETE, the script uses the deterministic recovery stack
+`pajic-deeds-beta-recovery` instead of attempting an unsupported update. It
+preserves the signing-key stack, the failed application stack, and all retained
+resources. No cleanup or third application stack is created automatically.
+The operator should review any retained unused DynamoDB table after the recovery
+deployment succeeds and confirm it contains no live data before cleanup. Use the
+application stack name printed by the script for subsequent configuration.

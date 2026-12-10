@@ -16,6 +16,13 @@ Parameters:
   IDClientId:
     Type: String
     Default: chomp-desktop-v1
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: Optional Lambda reservation; zero uses the account's shared pool.
+Conditions:
+  ReserveFunctionConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
 Resources:
   IssuerTable:
     Type: AWS::DynamoDB::Table
@@ -66,7 +73,7 @@ Resources:
       Architectures: [x86_64]
       MemorySize: 256
       Timeout: 25
-      ReservedConcurrentExecutions: 3
+      ReservedConcurrentExecutions: !If [ReserveFunctionConcurrency, !Ref ReservedConcurrency, !Ref 'AWS::NoValue']
       Environment:
         Variables:
           DEEDS_TABLE: !Ref IssuerTable
