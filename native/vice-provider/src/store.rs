@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const MAX_PEM_BYTES: u64 = 64 * 1024;
@@ -76,7 +76,9 @@ pub fn owner_sequence_path(home: &Path, owner_id: &[u8; 16]) -> PathBuf {
 }
 
 pub fn read_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let metadata = fs::metadata(path)
+    let file = fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let metadata = file.metadata()
         .map_err(|error| format!("could not inspect {}: {error}", path.display()))?;
     if !metadata.is_file() {
         return Err(format!("{} is not a file", path.display()));
@@ -84,7 +86,13 @@ pub fn read_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     if metadata.len() > max_bytes {
         return Err(format!("{} is too large", path.display()));
     }
-    fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))
+    let mut output = Vec::new();
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut output)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if output.len() as u64 > max_bytes {
+        return Err(format!("{} is too large", path.display()));
+    }
+    Ok(output)
 }
 
 pub fn read_pem(path: &Path) -> Result<Vec<u8>, String> {

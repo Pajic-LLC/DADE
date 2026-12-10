@@ -17,6 +17,7 @@ from test_dade_app import (
     ISSUER_ROOT,
     OTHER_ROOT,
     OWNER_ANCHOR,
+    SIGNING_KEY,
     artifacts,
     controller_credential,
     deed,
@@ -62,6 +63,8 @@ def write_home(
     remembered_owner_sequence: int | None = None,
     remembered_issuer_sequence: int | None = None,
     device_key=DEVICE,
+    controller_expires_at: int | None = None,
+    device_expires_at: int | None = None,
 ) -> None:
     issuer = issuer_id(ISSUER_ROOT.public_key())
     owner = owner_id(OWNER_ANCHOR.public_key())
@@ -83,8 +86,8 @@ def write_home(
     owner_root = root / "owners" / owner.hex()
     owner_root.mkdir(parents=True, exist_ok=True)
     (owner_root / "anchor.pem").write_bytes(pem(OWNER_ANCHOR))
-    write_hex(owner_root / "controller.hex", controller_credential())
-    write_hex(owner_root / "device-authorization.hex", device_authorization())
+    write_hex(owner_root / "controller.hex", controller_credential(expires_at=controller_expires_at))
+    write_hex(owner_root / "device-authorization.hex", device_authorization(expires_at=device_expires_at))
     if owner_trust is not None:
         write_hex(owner_root / "snapshot.hex", owner_trust)
 
@@ -166,6 +169,11 @@ def python_expectations() -> list[tuple[str, str, str, str]]:
                 remembered_issuer_trust_sequence=8,
             ),
         ),
+        ("missing-owner-snapshot", ASSET_ID, "windows", replace(base, remembered_owner_trust_sequence=5)),
+        ("missing-issuer-snapshot", ASSET_ID, "windows", replace(base, remembered_issuer_trust_sequence=8)),
+        ("expired-controller", ASSET_ID, "windows", replace(base, controller_credential=controller_credential(expires_at=2000))),
+        ("expired-device", ASSET_ID, "windows", replace(base, device_authorization=device_authorization(expires_at=2000))),
+        ("offline-denied", ASSET_ID, "windows", replace(base, deed=deed(offline_mode=0))),
         ("platform-denied", ASSET_ID, "macos", base),
         (
             "bad-device-key",
@@ -193,6 +201,12 @@ def generate(output: Path) -> None:
 
     write_home(output / "owned", deed_bytes=valid, owner_trust=owner_snapshot(4), issuer_trust=issuer_snapshot(7))
     write_home(output / "owned-abi", deed_bytes=valid, owner_trust=owner_snapshot(4), issuer_trust=issuer_snapshot(7))
+    write_home(output / "offline-denied", deed_bytes=deed(offline_mode=0))
+    write_home(output / "retail-strict", deed_bytes=valid)
+    write_home(output / "missing-owner-snapshot", deed_bytes=valid, remembered_owner_sequence=5)
+    write_home(output / "missing-issuer-snapshot", deed_bytes=valid, remembered_issuer_sequence=8)
+    write_home(output / "expired-controller", deed_bytes=valid, controller_expires_at=2000)
+    write_home(output / "expired-device", deed_bytes=valid, device_expires_at=2000)
     write_home(output / "missing-deed", deed_bytes=None)
     write_home(output / "wrong-asset", asset_directory=OTHER_ASSET_ID, deed_bytes=valid)
     write_home(output / "bad-deed", deed_bytes=bytes(tampered))
@@ -221,6 +235,25 @@ def generate(output: Path) -> None:
     )
     write_home(output / "platform-denied", deed_bytes=valid)
     write_home(output / "bad-device-key", deed_bytes=valid, device_key=OTHER_ROOT)
+
+    # Portable fixed-time lease fixture uses a deterministic historical clock.
+    from dade_lease import LEASE_DOMAIN, verify_lease
+    fixed_deed = sign_payload({1:1,2:b"t"*16,3:ASSET_ID,
+        4:issuer_id(ISSUER_ROOT.public_key()),5:owner_id(OWNER_ANCHOR.public_key()),
+        6:{1:1,2:1,3:True,4:False,5:False,6:False,7:["windows"],8:2500},
+        7:1500,8:b"z"*32},SIGNING_KEY)
+    payload = {1:LEASE_DOMAIN,2:issuer_id(ISSUER_ROOT.public_key()),3:b"t"*16,
+        4:owner_id(OWNER_ANCHOR.public_key()),5:device_id(DEVICE.public_key()),
+        6:ASSET_ID,7:1700,8:2400,9:3,10:b"l"*16}
+    lease = sign_payload(payload,SIGNING_KEY)
+    verify_lease(lease,SIGNING_KEY.public_key(),issuer=payload[2],deed=payload[3],
+        owner=payload[4],device=payload[5],asset=ASSET_ID,now=1800,
+        minimum_sequence=2,last_seen_time=1700,deed_until=2500,
+        valid_from=1000,valid_until=3000)
+    lease_root = output / "lease-fixture"
+    write_home(lease_root,deed_bytes=fixed_deed)
+    write_hex(lease_root / "lease.hex",lease)
+    write_hex(lease_root / "wrong-device-lease.hex",sign_payload({**payload,5:b"x"*16},SIGNING_KEY))
 
     expectations = python_expectations()
     lines = ["scenario\tasset\tplatform\tcode"]

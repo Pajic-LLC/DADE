@@ -1,6 +1,7 @@
 mod device_signer;
 mod protocol;
 mod store;
+mod protected_state;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
@@ -154,7 +155,15 @@ fn read_required_pem(path: &Path, code: DecisionCode, label: &str) -> Result<Vec
     })
 }
 
+// Legacy VICE ABI is a development boundary; retail hosts must supply their
+// authenticated issuer ID and use the strict entry point below.
 fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
+    verify_with_policy(home, asset_id, platform, None, false, None)
+}
+
+fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
+    expected_issuer: Option<[u8; 16]>, require_hardware: bool,
+    mut temporary: Option<&mut TemporaryPolicy>) -> Decision {
     if !valid_asset_id(asset_id) {
         return Decision::deny(DecisionCode::ProviderError, "DADE asset ID is invalid");
     }
@@ -189,6 +198,10 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
             );
         }
     };
+
+    if expected_issuer.is_some_and(|expected| expected != declared_issuer) {
+        return Decision::deny(DecisionCode::UntrustedIssuer, "asset issuer does not match the host trust pin");
+    }
 
     let deed_raw = match store::read_hex(&deed_path) {
         Ok(value) => value,
@@ -271,17 +284,35 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         );
     }
 
+    let _retail_lock = if require_hardware {
+        match protected_state::lock(home) {
+            Ok(lock) => Some(lock),
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        }
+    } else { None };
+    let issuer_state_key = format!("issuer/{}", hex::encode(declared_issuer));
     let issuer_snapshot_path = issuer_root.join("snapshot.hex");
     let issuer_snapshot = match store::read_optional_hex(&issuer_snapshot_path) {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
+    let sequence_path = store::issuer_sequence_path(home, &declared_issuer);
+    let remembered = match store::read_sequence(&sequence_path) {
+        Ok(value) => value,
+        Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
+    };
+    let remembered = if require_hardware {
+        match protected_state::read(&issuer_state_key) {
+            Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
+            Ok(None) => remembered,
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        }
+    } else { remembered };
+    if remembered.is_some() && issuer_snapshot.is_none() {
+        return Decision::deny(DecisionCode::TrustStateRollback, "remembered issuer trust snapshot is missing");
+    }
+    let mut issuer_trust = None;
     if let Some(snapshot_raw) = issuer_snapshot {
-        let sequence_path = store::issuer_sequence_path(home, &declared_issuer);
-        let remembered = match store::read_sequence(&sequence_path) {
-            Ok(value) => value,
-            Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
-        };
         let state = match verify_issuer_trust_snapshot(&snapshot_raw, &root_public_key, remembered) {
             Ok(value) => value,
             Err(error) if error.0.contains("older than remembered state") => {
@@ -291,6 +322,11 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
                 return Decision::deny(DecisionCode::UntrustedIssuer, error.0);
             }
         };
+        if require_hardware {
+            if let Err(error) = protected_state::advance(&issuer_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
+                return Decision::deny(DecisionCode::ProviderError,error);
+            }
+        }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
             return Decision::deny(DecisionCode::ProviderError, error);
         }
@@ -311,8 +347,12 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
                 );
             }
         }
+        issuer_trust = Some(state);
     }
 
+    if deed.rights.offline_mode == 0 {
+        return Decision::deny(DecisionCode::RightNotGranted, "deed does not grant offline core use");
+    }
     if !deed.rights.personal_devices {
         return Decision::deny(
             DecisionCode::RightNotGranted,
@@ -330,6 +370,9 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
     match deed.rights.use_mode {
         0 => {}
         1 => {
+            if require_hardware && temporary.is_none() {
+                return Decision::deny(DecisionCode::RightNotGranted, "fixed-time retail use requires the temporary lease API");
+            }
             let now = match now_unix() {
                 Ok(value) => value,
                 Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
@@ -379,18 +422,29 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         );
     }
 
+    let owner_state_key = format!("owner/{}", hex::encode(deed.owner_id));
     let owner_snapshot_path = owner_root.join("snapshot.hex");
     let owner_snapshot = match store::read_optional_hex(&owner_snapshot_path) {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
     let mut owner_trust = None;
+    let sequence_path = store::owner_sequence_path(home, &deed.owner_id);
+    let remembered = match store::read_sequence(&sequence_path) {
+        Ok(value) => value,
+        Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
+    };
+    let remembered = if require_hardware {
+        match protected_state::read(&owner_state_key) {
+            Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
+            Ok(None) => remembered,
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        }
+    } else { remembered };
+    if remembered.is_some() && owner_snapshot.is_none() {
+        return Decision::deny(DecisionCode::TrustStateRollback, "remembered owner trust snapshot is missing");
+    }
     if let Some(snapshot_raw) = owner_snapshot {
-        let sequence_path = store::owner_sequence_path(home, &deed.owner_id);
-        let remembered = match store::read_sequence(&sequence_path) {
-            Ok(value) => value,
-            Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
-        };
         let state = match verify_owner_trust_snapshot(&snapshot_raw, &anchor_public_key, remembered) {
             Ok(value) => value,
             Err(error) if error.0.contains("older than remembered state") => {
@@ -398,6 +452,11 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
             }
             Err(error) => return Decision::deny(DecisionCode::OwnerProofFailed, error.0),
         };
+        if require_hardware {
+            if let Err(error) = protected_state::advance(&owner_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
+                return Decision::deny(DecisionCode::ProviderError,error);
+            }
+        }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
             return Decision::deny(DecisionCode::ProviderError, error);
         }
@@ -426,6 +485,13 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::OwnerProofFailed, error.0),
     };
+    let now = match now_unix() {
+        Ok(value) => value,
+        Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
+    };
+    if now < controller.issued_at || controller.expires_at.is_some_and(|expiry| now > expiry) {
+        return Decision::deny(DecisionCode::OwnerProofFailed, "controller credential is outside its validity window");
+    }
     if !controller
         .scopes
         .contains(&CONTROLLER_SCOPE_AUTHORIZE_DEVICES)
@@ -459,6 +525,11 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::DeviceNotAuthorized, error.0),
     };
+    if now < device.issued_at || device.expires_at.is_some_and(|expiry| now > expiry)
+        || device.issued_at < controller.issued_at
+        || controller.expires_at.is_some_and(|expiry| device.issued_at > expiry) {
+        return Decision::deny(DecisionCode::DeviceNotAuthorized, "device authorization is outside its validity window");
+    }
     if !device.scopes.contains(&DEVICE_SCOPE_USE_OWNED_ASSETS) {
         return Decision::deny(
             DecisionCode::DeviceNotAuthorized,
@@ -466,7 +537,44 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         );
     }
 
-    let signer = match device_signer::load_device_signer(home, &device.device_id) {
+    let mut lease_state_update = None;
+    if let Some(policy) = temporary.as_deref_mut() {
+        if deed.rights.use_mode != 1 {
+            return Decision::deny(DecisionCode::RightNotGranted, "temporary API requires a fixed-time deed");
+        }
+        if policy.now != now && policy.now.abs_diff(now) > 5 {
+            return Decision::deny(DecisionCode::ProviderError, "host time and local time disagree");
+        }
+        let raw = match read_required_hex(&asset_root.join("lease.hex"), DecisionCode::RightNotGranted, "temporary lease") {
+            Ok(value) => value, Err(decision) => return decision,
+        };
+        let credential_raw = match read_required_hex(&asset_root.join("lease-signing-credential.hex"),
+            DecisionCode::UntrustedIssuer, "lease signing credential") {
+            Ok(value) => value, Err(decision) => return decision,
+        };
+        let credential = match verify_signing_credential(&credential_raw, &root_public_key, declared_issuer) {
+            Ok(value) => value, Err(error) => return Decision::deny(DecisionCode::UntrustedIssuer, error.0),
+        };
+        let lease_state_key = format!("lease/{}/{}/{}",hex::encode(declared_issuer),
+            hex::encode(deed.deed_id),hex::encode(device.device_id));
+        let remembered = match protected_state::read(&lease_state_key) {
+            Ok(value) => value.unwrap_or(protected_state::Mark {sequence:0,time:0}),
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
+        };
+        let lease = match protocol::verify_temporary_lease(&raw, &credential, &deed, device.device_id,
+            policy.now, policy.minimum_sequence.max(remembered.sequence), policy.last_seen_time.max(remembered.time)) {
+            Ok(value) => value, Err(error) => return Decision::deny(DecisionCode::RightNotGranted, error.0),
+        };
+        if issuer_trust.as_ref().and_then(|state| state.rejected_signing_keys.get(&credential.signing_key_id))
+            .is_some_and(|cutoff| lease.issued_at >= *cutoff) {
+            return Decision::deny(DecisionCode::IssuerKeyRevoked, "lease signing key revoked");
+        }
+        lease_state_update = Some((lease_state_key,protected_state::Mark {sequence:lease.sequence,time:policy.now}));
+        policy.accepted_sequence = lease.sequence;
+        policy.accepted_expiry = lease.expires_at;
+    }
+
+    let signer = match device_signer::load_device_signer_with_policy(home, &device.device_id, require_hardware) {
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::DeviceProofFailed, error),
     };
@@ -516,6 +624,11 @@ fn verify_at_home(home: &Path, asset_id: &str, platform: &str) -> Decision {
         );
     }
 
+    if let Some((key,mark)) = lease_state_update {
+        if let Err(error) = protected_state::advance(&key,mark) {
+            return Decision::deny(DecisionCode::ProviderError,error);
+        }
+    }
     Decision::allow("local ownership proof is valid")
 }
 
@@ -569,6 +682,98 @@ pub unsafe extern "C" fn vice_dade_verify(
     true
 }
 
+/// Retail host API. The host must supply the asset ID and issuer ID from
+/// authenticated shipping metadata, not from the mutable DADE store.
+/// Returns a stable decision code. The explicit store path is host-selected.
+/// This does not itself protect the host from binary patching or state deletion.
+pub fn verify_retail(home: &Path, asset_id: &str, platform: &str,
+    expected_issuer: [u8; 16]) -> DecisionCode {
+    verify_with_policy(home, asset_id, platform, Some(expected_issuer), true, None).code
+}
+
+/// C ABI for retail application integration. All string pointers must be valid
+/// NUL-terminated UTF-8 for the duration of this call. The issuer pin is 32 hex
+/// characters and must originate in authenticated application metadata.
+/// No environment-variable store override is consulted.
+#[no_mangle]
+pub unsafe extern "C" fn dade_verify_retail_v1(
+    home: *const c_char, asset_id: *const c_char, platform: *const c_char,
+    issuer_pin_hex: *const c_char,
+) -> u32 {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let home = unsafe { request_text(home, "home") }?;
+        if !Path::new(&home).is_absolute() {
+            return Err("retail store path must be absolute".to_string());
+        }
+        let asset = unsafe { request_text(asset_id, "asset_id") }?;
+        let platform = unsafe { request_text(platform, "platform") }?;
+        let pin = unsafe { request_text(issuer_pin_hex, "issuer_pin_hex") }?;
+        let expected: [u8; 16] = hex::decode(pin)
+            .map_err(|_| "invalid issuer pin".to_string())?
+            .try_into().map_err(|_| "invalid issuer pin length".to_string())?;
+        Ok::<DecisionCode, String>(verify_retail(Path::new(&home), &asset, &platform, expected))
+    }));
+    match outcome {
+        Ok(Ok(code)) => code as u32,
+        _ => DecisionCode::ProviderError as u32,
+    }
+}
+
+/// Host-owned temporary access state. The caller must protect this state against
+/// rollback and persist the new sequence/time BEFORE granting use. No software
+/// can guarantee rollback resistance when an attacker controls all host state.
+/// Never initialize these fields from the mutable lease itself.
+#[repr(C)]
+pub struct TemporaryPolicy {
+    pub now: u64,
+    pub minimum_sequence: u64,
+    pub last_seen_time: u64,
+    pub accepted_sequence: u64,
+    pub accepted_expiry: u64,
+}
+
+pub fn verify_temporary_retail(home: &Path, asset_id: &str, platform: &str,
+    expected_issuer: [u8; 16], policy: &mut TemporaryPolicy) -> DecisionCode {
+    policy.accepted_sequence = 0;
+    policy.accepted_expiry = 0;
+    let result = verify_with_policy(home, asset_id, platform, Some(expected_issuer), true, Some(policy)).code;
+    if result != DecisionCode::Owned {
+        policy.accepted_sequence = 0;
+        policy.accepted_expiry = 0;
+    }
+    result
+}
+
+/// Same trusted host inputs as dade_verify_retail_v1. The host must provide
+/// initialized, uniquely borrowed TemporaryPolicy memory for the call.
+#[no_mangle]
+pub unsafe extern "C" fn dade_verify_temporary_v1(
+    home: *const c_char, asset_id: *const c_char, platform: *const c_char,
+    issuer_pin_hex: *const c_char, policy: *mut TemporaryPolicy,
+) -> u32 {
+    if policy.is_null() { return DecisionCode::ProviderError as u32; }
+    (*policy).accepted_sequence = 0;
+    (*policy).accepted_expiry = 0;
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let home = unsafe { request_text(home, "home") }?;
+        if !Path::new(&home).is_absolute() { return Err("retail store path must be absolute".to_string()); }
+        let asset = unsafe { request_text(asset_id, "asset_id") }?;
+        let platform = unsafe { request_text(platform, "platform") }?;
+        let pin = unsafe { request_text(issuer_pin_hex, "issuer_pin_hex") }?;
+        let expected: [u8; 16] = hex::decode(pin).map_err(|_| "invalid issuer pin".to_string())?
+            .try_into().map_err(|_| "invalid issuer pin length".to_string())?;
+        Ok::<DecisionCode,String>(verify_temporary_retail(Path::new(&home), &asset, &platform, expected, unsafe { &mut *policy }))
+    }));
+    match outcome {
+        Ok(Ok(code)) => code as u32,
+        _ => {
+            (*policy).accepted_sequence = 0;
+            (*policy).accepted_expiry = 0;
+            DecisionCode::ProviderError as u32
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +807,44 @@ mod tests {
                 decision.detail
             );
         }
+    }
+
+    #[test]
+    fn native_temporary_lease_matches_reference_fixture() {
+        let home = fixture_root().join("lease-fixture");
+        let asset = store::asset_root(&home, "com.pajic.vice");
+        let issuer = store::read_fixed_hex::<16>(&asset.join("issuer-id.hex")).unwrap();
+        let root = store::issuer_root(&home, &issuer);
+        let public = load_public_key(&store::read_pem(&root.join("root.pem")).unwrap(), "root").unwrap();
+        let credential = verify_signing_credential(&store::read_hex(&asset.join("signing-credential.hex")).unwrap(),
+            &public, issuer).unwrap();
+        let deed = verify_deed(&store::read_hex(&asset.join("deed.hex")).unwrap(), &credential.signing_public_key).unwrap();
+        let owner = store::owner_root(&home,&deed.owner_id);
+        let anchor = load_public_key(&store::read_pem(&owner.join("anchor.pem")).unwrap(),"anchor").unwrap();
+        let controller = verify_controller_credential(&store::read_hex(&owner.join("controller.hex")).unwrap(),&anchor,deed.owner_id).unwrap();
+        let device = verify_device_authorization(&store::read_hex(&owner.join("device-authorization.hex")).unwrap(),
+            &controller.public_key,deed.owner_id,controller.controller_id).unwrap();
+        let raw = store::read_hex(&home.join("lease.hex")).unwrap();
+        let lease = protocol::verify_temporary_lease(&raw,&credential,&deed,device.device_id,1800,2,1700).unwrap();
+        assert_eq!(lease.sequence,3);
+        assert_eq!(lease.expires_at,2400);
+        for (now, sequence, last) in [(2400,2,1700),(1800,4,1700),(1800,2,1801),(1699,2,0)] {
+            assert!(protocol::verify_temporary_lease(&raw,&credential,&deed,device.device_id,now,sequence,last).is_err());
+        }
+        let wrong = store::read_hex(&home.join("wrong-device-lease.hex")).unwrap();
+        assert!(protocol::verify_temporary_lease(&wrong,&credential,&deed,device.device_id,1800,2,1700).is_err());
+    }
+
+    #[test]
+    fn retail_rejects_unpinned_issuer_and_file_signer() {
+        let home = fixture_root().join("retail-strict");
+        let asset = "com.pajic.vice";
+        let issuer = store::read_fixed_hex::<16>(
+            &store::asset_root(&home, asset).join("issuer-id.hex")).unwrap();
+        let mut wrong = issuer;
+        wrong[0] ^= 1;
+        assert_eq!(verify_retail(&home, asset, "windows", wrong), DecisionCode::UntrustedIssuer);
+        assert_ne!(verify_retail(&home, asset, "windows", issuer), DecisionCode::Owned);
     }
 
     #[test]

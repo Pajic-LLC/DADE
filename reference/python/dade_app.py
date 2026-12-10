@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import time
 
 from cryptography.hazmat.primitives import serialization
 
@@ -77,6 +78,8 @@ def _rights_allow_local_use(
     platform: str | None,
     evaluation_time: int | None,
 ) -> tuple[bool, str]:
+    if rights[2] == 0:
+        return False, "deed does not grant offline core use"
     if not rights.get(3, False):
         return False, "deed does not allow use on personal devices"
 
@@ -147,6 +150,8 @@ def can_use(
         )
 
     issuer_trust_state = None
+    if artifacts.remembered_issuer_trust_sequence is not None and artifacts.issuer_trust_snapshot is None:
+        return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered issuer trust snapshot is missing")
     if artifacts.issuer_trust_snapshot is not None:
         try:
             issuer_trust_state = verify_issuer_trust_snapshot(
@@ -188,6 +193,8 @@ def can_use(
         return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, "deed owner does not match identity anchor")
 
     owner_trust_state = None
+    if artifacts.remembered_owner_trust_sequence is not None and artifacts.owner_trust_snapshot is None:
+        return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered owner trust snapshot is missing")
     if artifacts.owner_trust_snapshot is not None:
         try:
             owner_trust_state = verify_owner_trust_snapshot(
@@ -211,6 +218,10 @@ def can_use(
         )
     except VerificationError as exc:
         return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, str(exc))
+
+    now = int(time.time()) if evaluation_time is None else evaluation_time
+    if now < controller[7] or (8 in controller and now > controller[8]):
+        return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, "controller credential is outside its validity window")
 
     controller_scopes = set(controller[6])
     if CONTROLLER_SCOPE_AUTHORIZE_DEVICES not in controller_scopes:
@@ -238,6 +249,10 @@ def can_use(
         )
     except VerificationError as exc:
         return _deny(DecisionCode.DEVICE_NOT_AUTHORIZED, asset_id, str(exc))
+
+    if (now < device[8] or (9 in device and now > device[9])
+            or device[8] < controller[7] or (8 in controller and device[8] > controller[8])):
+        return _deny(DecisionCode.DEVICE_NOT_AUTHORIZED, asset_id, "device authorization is outside its validity window")
 
     device_scopes = set(device[7])
     if DEVICE_SCOPE_USE_OWNED_ASSETS not in device_scopes:
