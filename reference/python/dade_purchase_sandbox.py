@@ -1,6 +1,6 @@
 """Isolated commercial ownership state machine: SANDBOX ONLY.
 
-No HTTP or production Lambda entry point. A trusted server adapter must supply
+No production Lambda entry point. A trusted server adapter must supply
 verified order facts, an authenticated account subject, and a separate sandbox
 Dynamo store and signing root. Never feed browser/payment redirect claims here.
 """
@@ -41,7 +41,7 @@ class SandboxPurchaseIssuer:
 
     def now(self):return int(self.clock())
 
-    def register_paid(self,order_id,subject,session,intent,region,amount):
+    def register_paid(self,order_id,subject,session,intent,region,amount,*,blocked=False):
         """Trusted test-only outbox adapter; atomically bind order, account and payment.
         Returns the existing receipt for an identical retry, not another entitlement.
         """
@@ -53,8 +53,9 @@ class SandboxPurchaseIssuer:
         existing=self.store.get(pk)
         if existing:
             require(all(existing.get(k)==v for k,v in facts.items()),"order facts changed")
+            if blocked:self.block(order_id,subject)
             return pk
-        row={"pk":pk,"version":1,"status":"paid","owner":None,"deed":None,"deed_id":None,"challenge":None,"challenge_until":0,**facts}
+        row={"pk":pk,"version":1,"status":"blocked" if blocked else "paid","owner":None,"deed":None,"deed_id":None,"challenge":None,"challenge_until":0,**facts}
         self.store.commit([(row,None),({"pk":ak,"version":1,"order":pk},None),({"pk":"SI#"+digest(intent),"version":1,"order":pk},None),({"pk":"SS#"+digest(session),"version":1,"order":pk},None)])
         return pk
 
