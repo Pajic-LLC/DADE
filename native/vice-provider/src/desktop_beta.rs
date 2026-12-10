@@ -1,10 +1,10 @@
 //! First-party temporary activation bridge. No networking or private key export.
 use std::{fs,io::Write,path::Path};
 use ciborium::value::Value;
-use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding}};
+use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding},elliptic_curve::sec1::ToEncodedPoint};
 use rand_core::{OsRng,RngCore};
 use serde_json::{Value as Json,json};
-use crate::{device_signer,protocol,store,protected_state,verify_temporary_retail,TemporaryPolicy,DecisionCode};
+use crate::{device_signer,protocol,store,protected_state,verify_temporary_retail,verify_retail,TemporaryPolicy,DecisionCode};
 
 fn asset_id(input:&Json)->Result<&str,String>{
     let asset=field(input,"asset")?;
@@ -110,6 +110,87 @@ fn verify(home:&Path,pin:[u8;16],now:u64,asset:&str,input:&Json)->Json{
     let result=verify_temporary_retail(home,asset,platform(),pin,&mut policy);
     json!({"allowed":result==DecisionCode::Owned,"decision":result as u32,"sequence":policy.accepted_sequence,"expires":policy.accepted_expiry})
 }
+fn permanent_result(home:&Path,pin:[u8;16],asset:&str)->Json{
+    let result=verify_retail(home,asset,platform(),pin);
+    json!({"allowed":result==DecisionCode::Owned,"decision":result as u32,"permanent":result==DecisionCode::Owned})
+}
+fn owned_device(home:&Path)->Result<[u8;16],String>{
+    let path=home.join("owned-device.json");
+    if path.exists(){
+        let value:Json=serde_json::from_slice(&store::read_bytes(&path,4096)?).map_err(|e|e.to_string())?;
+        return fixed(&value,"device");
+    }
+    let device=enroll(home)?;
+    atomic(&path,&serde_json::to_vec(&json!({"device":hex::encode(device)})).map_err(|e|e.to_string())?)?;
+    Ok(device)
+}
+fn optional_bytes(input:&Json,key:&str,max:usize)->Result<Option<Vec<u8>>,String>{
+    if input.get(key).is_some(){bytes(input,key,max).map(Some)}else{Ok(None)}
+}
+fn import_owned(home:&Path,pin:[u8;16],asset_id:&str,input:&Json)->Result<Json,String>{
+    // A DDC contains only the signed deed. Supporting public credentials are
+    // separate. The locally enrolled hardware key never leaves this device.
+    let root=bytes(input,"root",65536)?;
+    let root_public=protocol::load_public_key(&root,"pinned root").map_err(|e|e.to_string())?;
+    if protocol::issuer_id(&root_public).map_err(|e|e.to_string())?!=pin{return Err("issuer pin mismatch".into());}
+    let deed_raw=bytes(input,"deed",65536)?;
+    let _lock=protected_state::lock(home)?;
+    let asset=store::asset_root(home,asset_id);
+    let signing_raw=match optional_bytes(input,"signing_credential",65536)?{
+        Some(v)=>v,None=>store::read_hex(&asset.join("signing-credential.hex"))?
+    };
+    let signing=protocol::verify_signing_credential(&signing_raw,&root_public,pin).map_err(|e|e.to_string())?;
+    let deed=protocol::verify_deed(&deed_raw,&signing.signing_public_key).map_err(|e|e.to_string())?;
+    if deed.asset_id!=asset_id||deed.issuer_id!=pin||deed.rights.use_mode!=0
+        ||deed.issued_at<signing.valid_from||deed.issued_at>signing.valid_until{return Err("not a valid permanent deed for this product".into());}
+    let owner_home=store::owner_root(home,&deed.owner_id);
+    let anchor_raw=match optional_bytes(input,"anchor",65536)?{Some(v)=>v,None=>store::read_pem(&owner_home.join("anchor.pem"))?};
+    let controller_raw=match optional_bytes(input,"controller",65536)?{Some(v)=>v,None=>store::read_hex(&owner_home.join("controller.hex"))?};
+    let device_raw=match optional_bytes(input,"device",65536)?{Some(v)=>v,None=>store::read_hex(&owner_home.join("device-authorization.hex"))?};
+    let anchor=protocol::load_public_key(&anchor_raw,"owner anchor").map_err(|e|e.to_string())?;
+    if protocol::owner_id(&anchor).map_err(|e|e.to_string())?!=deed.owner_id{return Err("owner anchor mismatch".into());}
+    let controller=protocol::verify_controller_credential(&controller_raw,&anchor,deed.owner_id).map_err(|e|e.to_string())?;
+    let device=protocol::verify_device_authorization(&device_raw,&controller.public_key,deed.owner_id,controller.controller_id).map_err(|e|e.to_string())?;
+    let signer=load(home,&device.device_id)?;
+    if signer.public_key()!=device.public_key{return Err("device authorization belongs to another computer".into());}
+    let issuer_home=store::issuer_root(home,&pin);
+    let issuer_snapshot=match optional_bytes(input,"issuer_snapshot",65536)?{Some(v)=>Some(v),None=>store::read_optional_hex(&issuer_home.join("snapshot.hex"))?};
+    let owner_snapshot=match optional_bytes(input,"owner_snapshot",65536)?{Some(v)=>Some(v),None=>store::read_optional_hex(&owner_home.join("snapshot.hex"))?};
+    // Validate the complete candidate through the same retail verifier before
+    // replacing the active deed. The OS high-water state is shared across
+    // profiles, so staging does not bypass snapshot rollback protection.
+    let stage=home.join(format!(".import-{}",hex::encode(random::<16>())));
+    let result=(||{
+        let stage_asset=store::asset_root(&stage,asset_id);
+        let stage_issuer=store::issuer_root(&stage,&pin);
+        let stage_owner=store::owner_root(&stage,&deed.owner_id);
+        let descriptor=store::read_bytes(&store::device_signer_path(home,&device.device_id),1024)?;
+        atomic(&store::device_signer_path(&stage,&device.device_id),&descriptor)?;
+        atomic(&stage_issuer.join("root.pem"),&root)?;
+        hexfile(&stage_asset.join("issuer-id.hex"),&pin)?;
+        hexfile(&stage_asset.join("signing-credential.hex"),&signing_raw)?;
+        hexfile(&stage_asset.join("deed.hex"),&deed_raw)?;
+        atomic(&stage_owner.join("anchor.pem"),&anchor_raw)?;
+        hexfile(&stage_owner.join("controller.hex"),&controller_raw)?;
+        hexfile(&stage_owner.join("device-authorization.hex"),&device_raw)?;
+        if let Some(v)=&issuer_snapshot{hexfile(&stage_issuer.join("snapshot.hex"),v)?;}
+        if let Some(v)=&owner_snapshot{hexfile(&stage_owner.join("snapshot.hex"),v)?;}
+        let decision=verify_retail(&stage,asset_id,platform(),pin);
+        if decision!=DecisionCode::Owned{return Ok(json!({"allowed":false,"decision":decision as u32,"permanent":false}));}
+        atomic(&issuer_home.join("root.pem"),&root)?;
+        atomic(&owner_home.join("anchor.pem"),&anchor_raw)?;
+        hexfile(&owner_home.join("controller.hex"),&controller_raw)?;
+        hexfile(&owner_home.join("device-authorization.hex"),&device_raw)?;
+        if let Some(v)=&issuer_snapshot{hexfile(&issuer_home.join("snapshot.hex"),v)?;}
+        if let Some(v)=&owner_snapshot{hexfile(&owner_home.join("snapshot.hex"),v)?;}
+        hexfile(&asset.join("issuer-id.hex"),&pin)?;
+        hexfile(&asset.join("signing-credential.hex"),&signing_raw)?;
+        hexfile(&asset.join("deed.hex"),&deed_raw)?;
+        Ok(json!({"allowed":true,"decision":0,"permanent":true}))
+    })();
+    let _=fs::remove_dir_all(&stage);
+    result
+}
 pub fn run(home:&Path,input:&Json)->Result<Json,String>{
     if !home.is_absolute(){return Err("absolute canonical profile path required".into());}
     let asset_id=asset_id(input)?;
@@ -117,6 +198,14 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
     let now=crate::now_unix()?;
     match field(input,"operation")?{
         "verify"=>Ok(verify(home,pin,now,asset_id,input)),
+        "verify-owned"=>Ok(permanent_result(home,pin,asset_id)),
+        "prepare-owned"=>{
+            let _lock=protected_state::lock(home)?;
+            let id=owned_device(home)?;
+            let signer=load(home,&id)?;
+            Ok(json!({"device_id":hex::encode(id),"public_key_sec1":hex::encode(signer.public_key().to_encoded_point(false).as_bytes()),"platform":platform()}))
+        }
+        "import-owned"=>import_owned(home,pin,asset_id,input),
         "prepare"=>{
             let _lock=protected_state::lock(home)?;
             let challenge=fixed(input,"challenge")?;
