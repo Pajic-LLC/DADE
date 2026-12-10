@@ -3,7 +3,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from dade_pairing import make_request, approve, accept, encode_qr, decode_qr
+from dade_pairing import make_request, approve, accept, encode_qr, decode_qr, PendingPairings
 from dade_identity import owner_id, verify_device_authorization
 from dade_verify import VerificationError
 from test_dade_app import DEVICE, OWNER_ANCHOR, CONTROLLER, controller_credential
@@ -41,3 +41,17 @@ class OfflinePairingTests(unittest.TestCase):
                 accept(raw,response,self.anchor,self.credential,now)
         with self.assertRaises(VerificationError):
             accept(self.raw,response[:-1]+bytes([response[-1]^1]),self.anchor,self.credential,1702)
+
+    def test_persistent_pending_request_is_consumed_once(self):
+        inbox=PendingPairings(":memory:")
+        try:
+            identifier=inbox.remember(self.raw,1700)
+            response=self.approve()
+            authorization=inbox.complete(identifier,response,self.anchor,self.credential,1702)
+            self.assertEqual(inbox.completed_authorization(identifier),authorization)
+            with self.assertRaises(VerificationError):
+                inbox.complete(identifier,response,self.anchor,self.credential,1702)
+            with self.assertRaises(VerificationError):
+                inbox.complete(b"x"*32,response,self.anchor,self.credential,1702)
+        finally:
+            inbox.db.close()

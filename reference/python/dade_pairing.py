@@ -93,3 +93,45 @@ def accept(raw_request, raw_response, anchor_key, controller_credential, now):
     require(device_id(key2)==device_id(device_key) and authorization[7]==[1]
             and authorization[8]==p[4],"pairing authorization mismatch")
     return p[3]
+
+
+class PendingPairings:
+    """Transactional one-use request inbox on the requesting device.
+
+    Transport/GUI code must use this instead of accepting an arbitrary request
+    supplied by a QR response. Its database belongs in the protected local
+    profile, and completed authorizations can be recovered after a UI crash.
+    """
+    def __init__(self, database):
+        import sqlite3
+        self.db = sqlite3.connect(database, isolation_level=None, timeout=10)
+        self.db.execute("CREATE TABLE IF NOT EXISTS pending_pairings (id BLOB PRIMARY KEY, request BLOB NOT NULL, expires INTEGER NOT NULL, authorization BLOB)")
+
+    def remember(self, request, now):
+        p,_=read_request(request,now)
+        identifier=hashlib.sha256(request).digest()
+        self.db.execute("INSERT INTO pending_pairings(id,request,expires) VALUES(?,?,?)",
+                        (identifier,request,p[6]))
+        return identifier
+
+    def complete(self, identifier, response, anchor_key, controller_credential, now):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row=self.db.execute("SELECT request,expires,authorization FROM pending_pairings WHERE id=?",
+                                (identifier,)).fetchone()
+            require(row is not None and row[2] is None and now<row[1],"no active pending pairing")
+            authorization=accept(row[0],response,anchor_key,controller_credential,now)
+            self.db.execute("UPDATE pending_pairings SET authorization=? WHERE id=?",
+                            (authorization,identifier))
+            self.db.execute("COMMIT")
+            return authorization
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def completed_authorization(self, identifier):
+        row=self.db.execute("SELECT authorization FROM pending_pairings WHERE id=?",(identifier,)).fetchone()
+        return None if row is None else row[0]
+
+    def purge_expired(self, now):
+        self.db.execute("DELETE FROM pending_pairings WHERE expires<=? AND authorization IS NULL",(now,))
