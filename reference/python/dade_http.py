@@ -92,14 +92,11 @@ class Service:
         issuer=None
         try:
             issuer=self.factory()
-            issuer.db.executescript("""
-              CREATE TABLE IF NOT EXISTS http_limits(bucket TEXT NOT NULL, window INTEGER NOT NULL, hits INTEGER NOT NULL, PRIMARY KEY(bucket,window));
-              CREATE TABLE IF NOT EXISTS issuer_audit(at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, grant_id BLOB NOT NULL);
-            """)
+            issuer.prepare_http()
             if not admin and not self.rate(issuer,"global",300):
                 return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
             if path=="/v1/admin/grants" and method=="GET":
-                rows=issuer.db.execute("SELECT g.id,g.asset,g.platforms,g.ends,g.max_devices,g.owner,g.revoked,g.code_ends,a.subject AS account_subject FROM grants g LEFT JOIN account_grants a ON a.grant_id=g.id ORDER BY g.ends DESC LIMIT 500").fetchall()
+                rows=issuer.admin_grants()
                 return self.respond(start,"200 OK",{"grants":[dict(row) for row in rows]})
             if method!="POST":
                 return self.respond(start,"405 Method Not Allowed",{"error":"Method not allowed"})
@@ -107,6 +104,7 @@ class Service:
             if admin:
                 actor=env.get("HTTP_X_DEEDS_ACTOR","")
                 if not re.fullmatch(r"[A-Za-z0-9:_-]{1,80}",actor): raise ValueError("invalid administrator identity")
+                issuer.actor=actor
                 if path=="/v1/admin/grants":
                     fields(body,("asset","days","max_devices","platforms"),("account_subject",))
                     subject=body.get("account_subject")
@@ -121,7 +119,7 @@ class Service:
                 if path=="/v1/admin/revoke":
                     fields(body,("grant",),("device",))
                     grant=unhex(body["grant"],16)
-                    if issuer.db.execute("SELECT 1 FROM grants WHERE id=?",(grant,)).fetchone() is None: raise ValueError("unknown grant")
+                    if issuer.get_grant(grant) is None: raise ValueError("unknown grant")
                     if "device" in body:
                         issuer.revoke_device(grant,unhex(body["device"],16))
                         self.audit(issuer,actor,"revoke_device",grant)
@@ -131,7 +129,7 @@ class Service:
                     return self.respond(start,"200 OK",{"ok":True})
                 if path=="/v1/admin/devices":
                     fields(body,("grant",))
-                    rows=issuer.db.execute("SELECT device,sequence,revoked FROM devices WHERE grant_id=?",(unhex(body["grant"],16),))
+                    rows=issuer.admin_devices(unhex(body["grant"],16))
                     return self.respond(start,"200 OK",{"devices":[dict(row) for row in rows]})
             account=None
             if path.startswith("/v1/account/"):
@@ -145,9 +143,9 @@ class Service:
                 fields(body,("asset",))
                 asset=body["asset"]
                 if not valid_asset(asset) or asset not in self.assets: raise VerificationError("activation denied")
-                rows=issuer.db.execute("SELECT g.id FROM grants g JOIN account_grants a ON a.grant_id=g.id WHERE a.subject=? AND g.asset=? AND g.revoked=0 AND g.ends>? ORDER BY g.ends DESC LIMIT 2",(account,asset,int(self.clock()))).fetchall()
-                if len(rows)!=1: raise VerificationError("activation denied")
-                grant=rows[0]["id"]
+                row=issuer.lookup_account(account,asset,int(self.clock()))
+                if row is None: raise VerificationError("activation denied")
+                grant=row["id"]
                 return self.respond(start,"200 OK",{"grant":grant,"challenge":issuer.challenge(grant)})
             if path=="/v1/challenge":
                 fields(body,("asset",),("grant","code"))
@@ -158,13 +156,13 @@ class Service:
                     code=body["code"]
                     if not valid_code(code): raise VerificationError("activation denied")
                     digest=hashlib.sha256(code.encode()).digest()
-                    row=issuer.db.execute("SELECT id,owner,code_ends FROM grants WHERE code_hash=? AND asset=? AND NOT EXISTS(SELECT 1 FROM account_grants WHERE grant_id=grants.id)",(digest,asset)).fetchone()
+                    row=issuer.lookup_code(digest,asset)
                     if row is None or (row["owner"] is None and int(self.clock())>=row["code_ends"]):
                         raise VerificationError("activation denied")
                     grant=row["id"]
                 else:
                     grant=unhex(body["grant"],16)
-                    row=issuer.db.execute("SELECT owner FROM grants WHERE id=? AND asset=?",(grant,asset)).fetchone()
+                    row=issuer.get_grant(grant,asset)
                     if row is None or row["owner"] is None: raise VerificationError("activation denied")
                 if not self.rate(issuer,"grant:"+grant.hex(),12):
                     return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
@@ -175,7 +173,7 @@ class Service:
                 grant=unhex(body["grant"],16)
                 if not self.rate(issuer,"activate:"+grant.hex(),10):
                     return self.respond(start,"429 Too Many Requests",{"error":"Try again later"})
-                if issuer.db.execute("SELECT 1 FROM grants WHERE id=? AND asset=?",(grant,body["asset"])).fetchone() is None: raise VerificationError("activation denied")
+                if issuer.get_grant(grant,body["asset"]) is None: raise VerificationError("activation denied")
                 result=issuer.activate(grant,unhex(body["challenge"],32),unhex(body["anchor"]),
                     unhex(body["controller"]),unhex(body["device"]),unhex(body["proof"]),
                     code=body.get("code"),platform=body["platform"],account_subject=account)
@@ -189,18 +187,13 @@ class Service:
             # Never expose exception text, key material, proofs or codes.
             return self.respond(start,"503 Service Unavailable",{"error":"Service temporarily unavailable"})
         finally:
-            if issuer is not None: issuer.db.close()
+            if issuer is not None: issuer.close()
 
     def rate(self,issuer,key,limit):
-        window=int(self.clock())//60
-        with issuer.transaction():
-            issuer.db.execute("DELETE FROM http_limits WHERE window<?",(window-2,))
-            issuer.db.execute("INSERT INTO http_limits VALUES(?,?,1) ON CONFLICT(bucket,window) DO UPDATE SET hits=hits+1",(key,window))
-            hits=issuer.db.execute("SELECT hits FROM http_limits WHERE bucket=? AND window=?",(key,window)).fetchone()[0]
-        return hits<=limit
+        return issuer.http_rate(key,limit,int(self.clock())//60)
 
     def audit(self,issuer,actor,action,grant):
-        issuer.db.execute("INSERT INTO issuer_audit VALUES(?,?,?,?)",(int(self.clock()),actor,action,grant))
+        issuer.http_audit(actor,action,grant,int(self.clock()))
 
 def from_environment():
     database=os.environ["DEEDS_DATABASE"]
