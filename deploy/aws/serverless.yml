@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Deeds beta issuer - pay-per-request API, DynamoDB and operational KMS signing.
+Parameters:
+  RootKeyArn:
+    Type: String
+  OperationalKeyArn:
+    Type: String
+  ConfigParameter:
+    Type: String
+    Default: /pajic/deeds/beta/config
+    AllowedPattern: '/[a-zA-Z0-9_./-]+'
+  Assets:
+    Type: String
+    Default: us.pajic.chomp
+  IDClientId:
+    Type: String
+    Default: chomp-desktop-v1
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: Optional Lambda reservation; zero uses the account's shared pool.
+Conditions:
+  ReserveFunctionConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+Resources:
+  IssuerTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: kind
+          AttributeType: S
+        - AttributeName: ends
+          AttributeType: N
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: grant-list
+          KeySchema:
+            - AttributeName: kind
+              KeyType: HASH
+            - AttributeName: ends
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+  IssuerApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+  IssuerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .build/issuer/
+      Handler: dade_lambda.lambda_handler
+      Runtime: python3.12
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 25
+      ReservedConcurrentExecutions: !If [ReserveFunctionConcurrency, !Ref ReservedConcurrency, !Ref 'AWS::NoValue']
+      Environment:
+        Variables:
+          DEEDS_TABLE: !Ref IssuerTable
+          DEEDS_CONFIG_PARAMETER: !Ref ConfigParameter
+          DEEDS_OPERATIONAL_KEY_ARN: !Ref OperationalKeyArn
+          DEEDS_ASSETS: !Ref Assets
+          DEEDS_ID_CLIENT_ID: !Ref IDClientId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt IssuerTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub '${IssuerTable.Arn}/index/grant-list'
+            - Effect: Allow
+              Action: kms:GetPublicKey
+              Resource: !Ref OperationalKeyArn
+            - Effect: Allow
+              Action: kms:Sign
+              Resource: !Ref OperationalKeyArn
+              Condition:
+                StringEquals:
+                  'kms:SigningAlgorithm': ECDSA_SHA_256
+            - Effect: Deny
+              Action: 'kms:*'
+              Resource: !Ref RootKeyArn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ConfigParameter}'
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref IssuerApi
+            Path: /{proxy+}
+            Method: ANY
+  IssuerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${IssuerFunction}'
+      RetentionInDays: 14
+Outputs:
+  Endpoint:
+    Value: !Sub 'https://${IssuerApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  TableName:
+    Value: !Ref IssuerTable
+  FunctionName:
+    Value: !Ref IssuerFunction

@@ -208,3 +208,40 @@ class BetaIssuer:
     def list_grants(self):
         return [dict(row) for row in self.db.execute(
             "SELECT id,asset,ends,max_devices,owner,revoked FROM grants ORDER BY ends")]
+
+    def prepare_http(self):
+        self.db.executescript("""
+          CREATE TABLE IF NOT EXISTS http_limits(bucket TEXT NOT NULL, window INTEGER NOT NULL, hits INTEGER NOT NULL, PRIMARY KEY(bucket,window));
+          CREATE TABLE IF NOT EXISTS issuer_audit(at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, grant_id BLOB NOT NULL);
+        """)
+
+    def get_grant(self,grant,asset=None):
+        if asset is None:
+            return self.db.execute("SELECT * FROM grants WHERE id=?",(grant,)).fetchone()
+        return self.db.execute("SELECT * FROM grants WHERE id=? AND asset=?",(grant,asset)).fetchone()
+
+    def lookup_code(self,digest,asset):
+        return self.db.execute("SELECT id,owner,code_ends FROM grants WHERE code_hash=? AND asset=? AND NOT EXISTS(SELECT 1 FROM account_grants WHERE grant_id=grants.id)",(digest,asset)).fetchone()
+
+    def lookup_account(self,subject,asset,now):
+        rows=self.db.execute("SELECT g.id FROM grants g JOIN account_grants a ON a.grant_id=g.id WHERE a.subject=? AND g.asset=? AND g.revoked=0 AND g.ends>? ORDER BY g.ends DESC LIMIT 2",(subject,asset,now)).fetchall()
+        return rows[0] if len(rows)==1 else None
+
+    def admin_grants(self):
+        return self.db.execute("SELECT g.id,g.asset,g.platforms,g.ends,g.max_devices,g.owner,g.revoked,g.code_ends,a.subject AS account_subject FROM grants g LEFT JOIN account_grants a ON a.grant_id=g.id ORDER BY g.ends DESC LIMIT 500").fetchall()
+
+    def admin_devices(self,grant):
+        return self.db.execute("SELECT device,sequence,revoked FROM devices WHERE grant_id=?",(grant,)).fetchall()
+
+    def http_rate(self,key,limit,window):
+        with self.transaction():
+            self.db.execute("DELETE FROM http_limits WHERE window<?",(window-2,))
+            self.db.execute("INSERT INTO http_limits VALUES(?,?,1) ON CONFLICT(bucket,window) DO UPDATE SET hits=hits+1",(key,window))
+            hits=self.db.execute("SELECT hits FROM http_limits WHERE bucket=? AND window=?",(key,window)).fetchone()[0]
+        return hits<=limit
+
+    def http_audit(self,actor,action,grant,now):
+        self.db.execute("INSERT INTO issuer_audit VALUES(?,?,?,?)",(now,actor,action,grant))
+
+    def close(self):
+        self.db.close()

@@ -1,0 +1,27 @@
+Chomp 3.0 Editor — Private Beta Invitation Terms
+Version 1
+
+Pajic LLC permits invited participants to install and use this prerelease
+editor for private evaluation and testing during their assigned beta access
+period. It is not a paid perpetual license and does not grant ownership of
+the Chomp software. No purchase or ID account is required to redeem an
+invitation key. Access is subject to the stated device limit and expiry.
+
+Invitation keys are for the intended recipient. Participants may not share
+their invitation credentials, redistribute proprietary beta builds, or
+circumvent beta access controls. These restrictions do not limit rights
+granted by applicable open-source licenses or mandatory law.
+
+The beta may contain defects, change without notice, or stop working.
+Participants should keep independent backups and avoid relying on it for
+critical work. To the extent permitted by law, the proprietary beta is
+provided as is, without warranties. Nothing in these terms excludes rights
+or remedies that cannot legally be excluded.
+
+Temporary activation uses signed device authorization and periodic renewal;
+the issuer may terminate or revoke beta access. Offline authorization may
+remain valid until its signed lease expires. Permanent deeds and commercial
+licenses are separate from these temporary beta invitations.
+
+These terms cover private beta evaluation only. Commercial distribution
+requires separate approved terms and any applicable license obligations.
