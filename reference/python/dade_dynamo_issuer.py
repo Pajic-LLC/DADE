@@ -96,8 +96,10 @@ class DynamoIssuer:
         if state is not None:
             try:
                 for table in GRANT_TABLES:
+                    allowed={r["name"] for r in machine.db.execute("PRAGMA table_info("+table+")")}
                     for row in state[table]:
                         columns=list(row)
+                        if set(columns)!=allowed:raise ValueError("unexpected persisted state fields")
                         machine.db.execute("INSERT INTO "+table+"("+",".join(columns)+") VALUES("+",".join("?" for _ in columns)+")",tuple(row[c] for c in columns))
             except Exception:
                 machine.close();raise

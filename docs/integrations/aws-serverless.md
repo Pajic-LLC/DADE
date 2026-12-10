@@ -56,5 +56,5 @@ check AWS budget/alerts, verify live API/Cloudflare/ID configuration, exercise
 concurrent and replayed redemption against real DynamoDB, test real hardware,
 review dependency and security posture, and approve signed installers. CI tests
 the same HTTP contract through the DynamoDB aggregate adapter using an in-memory
-conditional store; live AWS behavior is not claimed. No data migration from Render
+conditional store and exercises DynamoDB SDK operations against Moto; live AWS behavior is not claimed. No data migration from Render
 is necessary because the Render service was never created.
