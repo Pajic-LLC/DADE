@@ -6,7 +6,7 @@ Resources:
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      Description: Pajić Deeds issuer root - offline administrative use only
+      Description: Pajic Deeds issuer root - offline administrative use only
       KeySpec: ECC_NIST_P256
       KeyUsage: SIGN_VERIFY
       Origin: AWS_KMS
@@ -26,7 +26,7 @@ Resources:
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      Description: Pajić Deeds operational issuer signing key
+      Description: Pajic Deeds operational issuer signing key
       KeySpec: ECC_NIST_P256
       KeyUsage: SIGN_VERIFY
       Origin: AWS_KMS

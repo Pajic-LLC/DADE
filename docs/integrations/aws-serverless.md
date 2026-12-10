@@ -1,6 +1,6 @@
 # AWS serverless first-party Deeds beta issuer
 
-This is the optional Pajić hosting implementation; DADE itself remains independent.
+This is the optional Pajic hosting implementation; DADE itself remains independent.
 Lambda + HTTP API + on-demand DynamoDB replace the Render/SQLite production host.
 The reference SQLite implementation still exists for standalone implementations
 and as an in-memory state-transition engine in Lambda. DynamoDB alone is authoritative.
