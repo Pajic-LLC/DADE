@@ -4,7 +4,8 @@ from dade_http import Service
 from dade_beta_issuer import BetaIssuer
 from test_dade_beta_issuer import sign
 from test_dade_app import ISSUER_ROOT,pem,signing_credential, OWNER_ANCHOR, DEVICE, controller_credential, device_authorization, sign_payload
-from dade_identity import owner_id, device_id
+from dade_identity import owner_id, device_id, controller_id, public_key_to_cose
+from test_dade_app import private_key
 
 class HttpTests(unittest.TestCase):
     def setUp(self):
@@ -90,3 +91,26 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(self.call("/v1/account/activate",body,bearer="owner")[0].startswith("200"))
         self.assertTrue(self.call("/v1/account/activate",body,bearer="owner")[0].startswith("400"))
         self.assertTrue(self.call("/v1/challenge",{"asset":asset,"grant":grant})[0].startswith("200"))
+
+    def test_account_sign_in_on_two_independent_devices_and_limit(self):
+        asset="org.example.game"
+        status,issued=self.call("/v1/admin/grants",{"asset":asset,"days":1,"max_devices":2,"platforms":["windows"],"account_subject":"id:owner"},True)
+        self.assertTrue(status.startswith("201"))
+        grant=issued["id"]
+        def activation_for(index,bearer="owner",renew=False):
+            anchor,controller,device=(private_key(index*10+j) for j in (1,2,3))
+            owner=owner_id(anchor.public_key()); cid=controller_id(controller.public_key()); did=device_id(device.public_key())
+            cr=sign_payload({1:1,2:b"c"*16,3:owner,4:cid,5:public_key_to_cose(controller.public_key()),6:[1],7:1200},anchor)
+            dr=sign_payload({1:1,2:b"d"*16,3:owner,4:cid,5:did,6:public_key_to_cose(device.public_key()),7:[1],8:1300},controller)
+            status,c=self.call("/v1/challenge" if renew else "/v1/account/challenge",{"asset":asset,**({"grant":grant} if renew else {})},bearer=None if renew else bearer)
+            self.assertTrue(status.startswith("200"))
+            proof=sign_payload({1:1,2:bytes.fromhex(c["challenge"]),3:asset,4:1,5:owner,6:did},device)
+            body={"asset":asset,"grant":grant,"challenge":c["challenge"],"anchor":pem(anchor).hex(),"controller":cr.hex(),"device":dr.hex(),"proof":proof.hex(),"platform":"windows"}
+            return self.call("/v1/activate" if renew else "/v1/account/activate",body,bearer=None if renew else bearer)
+        s,a=activation_for(1);self.assertTrue(s.startswith("200"))
+        s,b=activation_for(2);self.assertTrue(s.startswith("200"))
+        self.assertNotEqual(a["deed"],b["deed"])
+        self.assertTrue(activation_for(3)[0].startswith("400"))
+        s,c=activation_for(1,renew=True);self.assertTrue(s.startswith("200"))
+        self.assertEqual(a["deed"],c["deed"])
+        self.assertTrue(activation_for(3,renew=True)[0].startswith("400"))

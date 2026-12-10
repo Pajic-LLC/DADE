@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS devices (
  sequence INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(grant_id, device)
 );
+CREATE TABLE IF NOT EXISTS account_device_deeds (
+ grant_id BLOB NOT NULL, device BLOB NOT NULL, owner BLOB NOT NULL,
+ deed BLOB NOT NULL, deed_id BLOB NOT NULL, deed_credential BLOB NOT NULL,
+ PRIMARY KEY(grant_id,device), FOREIGN KEY(grant_id,device) REFERENCES devices(grant_id,device)
+);
 CREATE TABLE IF NOT EXISTS challenges (
  nonce BLOB PRIMARY KEY, grant_id BLOB NOT NULL REFERENCES grants(id),
  expires INTEGER NOT NULL
@@ -96,6 +101,8 @@ class BetaIssuer:
         code = secrets.token_urlsafe(32)
         grant = secrets.token_bytes(16)
         with self.transaction():
+            if account_subject is not None:
+                require(self.db.execute("SELECT 1 FROM account_grants a JOIN grants g ON g.id=a.grant_id WHERE a.subject=? AND g.asset=? AND g.revoked=0 AND g.ends>?",(account_subject,asset,now)).fetchone() is None,"account already has active access")
             self.db.execute("INSERT INTO grants(id,code_hash,asset,platforms,ends,max_devices,terms,code_ends) VALUES(?,?,?,?,?,?,?,?)",
                 (grant, hashlib.sha256(code.encode()).digest(), asset, ",".join(platforms),
                  ends, max_devices, terms_sha256, min(ends,now+redemption_seconds)))
@@ -139,37 +146,47 @@ class BetaIssuer:
             verify_device_proof(proof,device_key,nonce,row["asset"],1,owner,device[5])
 
             binding=self.db.execute("SELECT subject FROM account_grants WHERE grant_id=?",(grant_id,)).fetchone()
+            enrolled=self.db.execute("SELECT * FROM devices WHERE grant_id=? AND device=?",(grant_id,device[5])).fetchone()
             if account_subject is not None:
                 require(binding is not None and binding["subject"]==account_subject and code is None,"account grant mismatch")
-            if row["owner"] is None:
-                if binding is not None:
-                    require(account_subject is not None and binding["subject"]==account_subject,"account authentication required")
-                else:
-                    require(account_subject is None and now < row["code_ends"] and isinstance(code,str) and len(code) <= 128
-                            and secrets.compare_digest(hashlib.sha256(code.encode()).digest(),row["code_hash"]),
-                            "invalid redemption code")
-                deed_id = secrets.token_bytes(16)
-                rights = {1:1,2:1,3:True,4:False,5:False,6:False,
-                          7:row["platforms"].split(","),8:row["ends"]}
-                deed = self.sign({1:1,2:deed_id,3:row["asset"],4:self.issuer,5:owner,6:rights,7:now,8:row["terms"]})
-                deed_credential = self.credential_raw
-                self.db.execute("UPDATE grants SET owner=?,deed=?,deed_id=?,deed_credential=? WHERE id=?",
-                                (owner,deed,deed_id,deed_credential,grant_id))
-            else:
-                require(code is None and row["owner"] == owner, "grant belongs to another owner or code already redeemed")
-                deed, deed_id, deed_credential = row["deed"],row["deed_id"],row["deed_credential"]
-
-            enrolled = self.db.execute("SELECT * FROM devices WHERE grant_id=? AND device=?",
-                                       (grant_id,device[5])).fetchone()
             if enrolled is None:
-                count = self.db.execute("SELECT COUNT(*) FROM devices WHERE grant_id=? AND revoked=0",
-                                        (grant_id,)).fetchone()[0]
-                require(count < row["max_devices"], "device limit reached")
+                count=self.db.execute("SELECT COUNT(*) FROM devices WHERE grant_id=? AND revoked=0",(grant_id,)).fetchone()[0]
+                require(count<row["max_devices"],"device limit reached")
+                if binding is not None:
+                    require(account_subject is not None,"account authentication required for a new device")
                 self.db.execute("INSERT INTO devices(grant_id,device) VALUES(?,?)",(grant_id,device[5]))
-                sequence = 1
+                sequence=1
             else:
-                require(not enrolled["revoked"], "device revoked")
-                sequence = enrolled["sequence"]+1
+                require(not enrolled["revoked"],"device revoked")
+                sequence=enrolled["sequence"]+1
+
+            def new_deed():
+                deed_id=secrets.token_bytes(16)
+                rights={1:1,2:1,3:True,4:False,5:False,6:False,7:row["platforms"].split(","),8:row["ends"]}
+                deed=self.sign({1:1,2:deed_id,3:row["asset"],4:self.issuer,5:owner,6:rights,7:now,8:row["terms"]})
+                return deed,deed_id,self.credential_raw
+
+            if binding is not None:
+                require(code is None,"account grants do not accept invitation keys")
+                existing=self.db.execute("SELECT * FROM account_device_deeds WHERE grant_id=? AND device=?",(grant_id,device[5])).fetchone()
+                if existing is None:
+                    require(account_subject is not None and enrolled is None,"account device authorization required")
+                    deed,deed_id,deed_credential=new_deed()
+                    self.db.execute("INSERT INTO account_device_deeds VALUES(?,?,?,?,?,?)",(grant_id,device[5],owner,deed,deed_id,deed_credential))
+                    # For older admin clients, owner is only an activated-status marker.
+                    self.db.execute("UPDATE grants SET owner=COALESCE(owner,?) WHERE id=?",(owner,grant_id))
+                else:
+                    require(existing["owner"]==owner,"account device owner mismatch")
+                    deed,deed_id,deed_credential=existing["deed"],existing["deed_id"],existing["deed_credential"]
+            elif row["owner"] is None:
+                require(account_subject is None and now<row["code_ends"] and isinstance(code,str) and len(code)<=128
+                        and secrets.compare_digest(hashlib.sha256(code.encode()).digest(),row["code_hash"]),"invalid redemption code")
+                deed,deed_id,deed_credential=new_deed()
+                self.db.execute("UPDATE grants SET owner=?,deed=?,deed_id=?,deed_credential=? WHERE id=?",(owner,deed,deed_id,deed_credential,grant_id))
+            else:
+                require(code is None and row["owner"]==owner,"grant belongs to another owner or code already redeemed")
+                deed,deed_id,deed_credential=row["deed"],row["deed_id"],row["deed_credential"]
+
             expires = min(now+MAX_LEASE_SECONDS,row["ends"],self.credential.valid_until)
             require(expires > now,"no usable lease duration")
             lease = self.sign({1:LEASE_DOMAIN,2:self.issuer,3:deed_id,4:owner,5:device[5],

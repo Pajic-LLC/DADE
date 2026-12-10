@@ -9,9 +9,7 @@ userinfo subject before authorizing. Tokens are not persisted.
 
 A trusted operator can assign beta access to an account reference
 (id:<UCID>) instead of generating a key. Account grants cannot be redeemed
-through the public invitation path. Once initially activated, the device can
-renew using its cryptographic owner/device proof without logging in again.
-A different computer still requires the same owner's authorization. Account
+through the public invitation path. Each newly signed-in computer receives its own temporary, hardware-bound deed, up to the shared account device limit. Existing devices can renew using their cryptographic proof without logging in again. An unknown device cannot use that renewal path. Account
 sign-in alone does not silently transfer permanent digital ownership.
 
 Future paid checkout needs a verified order-to-entitlement fulfillment service,
