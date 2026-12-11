@@ -31,7 +31,7 @@ def main():
     config=json.loads(subprocess.check_output(["aws","ssm","get-parameter","--name","/pajic/deeds/purchase-sandbox/config","--with-decryption","--query","Parameter.Value","--output","text","--region","us-east-1"],text=True))
     commerce=config["commerce_token"]
     if len(commerce)<43:raise Stop("Invalid isolated commerce credential")
-    # Never ask for or accept a live Stripe key.
+    # Require deployed sandbox route before requesting secrets or modifying settings.\n    try:\n        with opener.open("https://id.pajic.it/api/chomp/sandbox-checkout",timeout=15) as response:\n            status=response.status\n    except urllib.error.HTTPError as exc:\n        status=exc.code\n    if status not in (401,503):raise Stop("Sandbox route not deployed yet; no changes made")\n    # Never ask for or accept a live Stripe key.
     stripe_key=getpass.getpass("Paste your Stripe TEST secret key (hidden, sk_test_ or rk_test_): ").strip()
     if not re.fullmatch(r"(sk|rk)_test_[A-Za-z0-9_]+",stripe_key):raise Stop("Test key required. Live keys are rejected.")
     cf_token=getpass.getpass("Paste temporary Cloudflare API token (hidden): ").strip()
@@ -112,11 +112,8 @@ def main():
     fd=os.open(secret_file,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,"w") as f:json.dump({"id":w["id"],"secret":secret},f)
     # Keep production sales flags and unrelated settings unchanged.
-    variables={k:{"type":"secret_text","value":v} for k,v in {"CHOMP_STRIPE_SECRET":stripe_key,"CHOMP_STRIPE_WEBHOOK_SECRET":secret,"CHOMP_SANDBOX_COMMERCE_TOKEN":commerce,"CHOMP_TEST_UCID":ucid,"CHOMP_SANDBOX_ISSUER_URL":public["endpoint"],"CHOMP_SANDBOX_ISSUER":public["issuer"],"CHOMP_SANDBOX_FULFILLMENT":"enabled","CHOMP_CHECKOUT_MODE":"test"}.items()}
+    variables={k:{"type":"secret_text","value":v} for k,v in {"CHOMP_SANDBOX_STRIPE_SECRET":stripe_key,"CHOMP_SANDBOX_STRIPE_WEBHOOK_SECRET":secret,"CHOMP_SANDBOX_COMMERCE_TOKEN":commerce,"CHOMP_TEST_UCID":ucid,"CHOMP_SANDBOX_ISSUER_URL":public["endpoint"],"CHOMP_SANDBOX_ISSUER":public["issuer"],"CHOMP_SANDBOX_FULFILLMENT":"enabled","CHOMP_CHECKOUT_MODE":"test"}.items()}
     old_vars=prod.get("env_vars") or {}
-    # The Stripe webhook secret name was also used by the unrelated legacy
-    # public adapter. Refuse to overwrite an existing legacy configuration.
-    if "CHOMP_STRIPE_SECRET_KEY" in old_vars or "CHOMP_STRIPE_PAYMENT_LINK_ID" in old_vars:raise Stop("Legacy checkout credentials exist; review before configuring")
     bindings={**existing_dbs,"CHOMP_ORDER_DB":{"id":dbid}}
     cf(page,"PATCH",{"deployment_configs":{"production":{"d1_databases":bindings,"env_vars":variables}}})
     updated=cf(page).get("deployment_configs",{}).get("production",{})
