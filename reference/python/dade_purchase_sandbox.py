@@ -59,6 +59,14 @@ class SandboxPurchaseIssuer:
         self.store.commit([(row,None),({"pk":ak,"version":1,"order":pk},None),({"pk":"SI#"+digest(intent),"version":1,"order":pk},None),({"pk":"SS#"+digest(session),"version":1,"order":pk},None)])
         return pk
 
+    def order_status(self,order_id,subject):
+        account_key(subject)
+        row=self.store.get(order_key(order_id))
+        require(row is not None and row["subject"]==subject,"order mismatch")
+        return {"status":row["status"],"deed_id":row.get("deed_id"),"owner":row.get("owner"),
+                "issued_at":row.get("issued_at"),"last_claim_at":row.get("last_claim_at"),
+                "last_claim_device":row.get("last_claim_device")}
+
     def _account_order(self,subject):
         idx=self.store.get(account_key(subject))
         require(idx is not None,"no test purchase")
@@ -91,7 +99,7 @@ class SandboxPurchaseIssuer:
             deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:rights,7:now,8:TERMS},self.credential.signing_public_key,self.signer)
             credential=self.credential_raw
         # CAS against paid state and challenge. No signature returned if commit fails.
-        self.store.commit([({**row,"version":row["version"]+1,"owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":credential,"challenge":None,"challenge_until":0},row["version"])])
+        self.store.commit([({**row,"version":row["version"]+1,"owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":credential,"issued_at":row.get("issued_at") or now,"last_claim_at":now,"last_claim_device":device[5],"challenge":None,"challenge_until":0},row["version"])])
         return {"deed":deed,"deed_id":deed_id,"signing_credential":credential,"owner":owner}
 
     def block(self,order_id,subject):

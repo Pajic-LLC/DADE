@@ -29,3 +29,18 @@ class PurchaseHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("account/challenge",{"asset":ASSET},"Bearer "+self.token)[0],401)
         self.assertEqual(self.request("account/challenge",{"asset":"us.pajic.chomp"},"Bearer ID")[0],400)
         self.assertEqual(self.request("account/challenge",{"asset":ASSET},"Bearer ID")[0],200)
+    def test_read_only_status_separates_entitlement_and_issued_deed(self):
+        t="Bearer "+self.token
+        self.assertEqual(self.request("commerce/reconcile",self.body,t)[0],200)
+        body={k:self.body[k] for k in ("mode","asset","order_id","subject")}
+        self.assertEqual(self.request("commerce/status",body,"Bearer ID")[0],401)
+        self.assertEqual(self.request("commerce/status",{**body,"mode":"live"},t)[0],400)
+        self.assertEqual(self.request("commerce/status",{**body,"subject":"id:ZZZZZZZZ"},t)[0],400)
+        status,data=self.request("commerce/status",body,t)
+        self.assertEqual(status,200)
+        self.assertEqual(data["status"],"paid")
+        self.assertIsNone(data["deed_id"])
+        self.assertNotIn("deed",data)
+        self.assertNotIn("signing_credential",data)
+        self.assertEqual(self.request("commerce/reconcile",{**self.body,"action":"block"},t)[0],200)
+        self.assertEqual(self.request("commerce/status",body,t)[1]["status"],"blocked")

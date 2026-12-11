@@ -21,13 +21,18 @@ class PurchaseService:
         path=env.get("PATH_INFO");method=env.get("REQUEST_METHOD")
         def respond(status,data):return self.respond(start,status,data)
         if path=="/health" and method=="GET":return respond("200 OK",{"status":"available","mode":"test","asset":ASSET,"issuer":self.issuer.issuer})
-        if path not in ("/v1/sandbox/commerce/reconcile","/v1/sandbox/account/challenge","/v1/sandbox/account/claim"):return respond("404 Not Found",{"error":"Unknown endpoint"})
+        if path not in ("/v1/sandbox/commerce/reconcile","/v1/sandbox/commerce/status","/v1/sandbox/account/challenge","/v1/sandbox/account/claim"):return respond("404 Not Found",{"error":"Unknown endpoint"})
         if method!="POST":return respond("405 Method Not Allowed",{"error":"Method not allowed"})
         try:
             authorization=env.get("HTTP_AUTHORIZATION","")
             if not isinstance(authorization,str) or len(authorization)>16384:return respond("401 Unauthorized",{"error":"Unauthorized"})
-            if path.endswith("/reconcile"):
+            if path.startswith("/v1/sandbox/commerce/"):
                 if not hmac.compare_digest(authorization,"Bearer "+self.token):return respond("401 Unauthorized",{"error":"Unauthorized"})
+                if path.endswith("/status"):
+                    body=read_json(env)
+                    fields(body,("mode","asset","order_id","subject"))
+                    if body["mode"]!="test" or body["asset"]!=ASSET:raise ValueError("sandbox only")
+                    return respond("200 OK",{"mode":"test","asset":ASSET,"order_id":body["order_id"],**self.issuer.order_status(body["order_id"],body["subject"])})
                 body=read_json(env)
                 fields(body,("mode","asset","order_id","subject","session","intent","region","amount","action"))
                 if body["mode"]!="test" or body["asset"]!=ASSET or body["action"] not in ("issue","block"):raise ValueError("sandbox only")
