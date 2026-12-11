@@ -31,7 +31,17 @@ def main():
     config=json.loads(subprocess.check_output(["aws","ssm","get-parameter","--name","/pajic/deeds/purchase-sandbox/config","--with-decryption","--query","Parameter.Value","--output","text","--region","us-east-1"],text=True))
     commerce=config["commerce_token"]
     if len(commerce)<43:raise Stop("Invalid isolated commerce credential")
-    # Require deployed sandbox route before requesting secrets or modifying settings.\n    try:\n        with opener.open("https://id.pajic.it/api/chomp/sandbox-checkout",timeout=15) as response:\n            status=response.status\n    except urllib.error.HTTPError as exc:\n        status=exc.code\n    if status not in (401,503):raise Stop("Sandbox route not deployed yet; no changes made")\n    # Never ask for or accept a live Stripe key.
+    # Require an actual sandbox JSON response before handling credentials.
+    try:
+        with opener.open("https://id.pajic.it/api/chomp/sandbox-checkout",timeout=15) as response:
+            status=response.status; data=json.loads(response.read(4096))
+    except urllib.error.HTTPError as exc:
+        status=exc.code
+        try:data=json.loads(exc.read(4096))
+        except (ValueError,UnicodeError):raise Stop("Sandbox route not deployed yet; no changes made") from None
+    if status not in (401,503) or data.get("error") not in ("Checkout is not available.","Sandbox database unavailable","Sign in with your personal ID."):
+        raise Stop("Sandbox route not deployed yet; no changes made")
+    # Never ask for or accept a live Stripe key.
     stripe_key=getpass.getpass("Paste your Stripe TEST secret key (hidden, sk_test_ or rk_test_): ").strip()
     if not re.fullmatch(r"(sk|rk)_test_[A-Za-z0-9_]+",stripe_key):raise Stop("Test key required. Live keys are rejected.")
     cf_token=getpass.getpass("Paste temporary Cloudflare API token (hidden): ").strip()
