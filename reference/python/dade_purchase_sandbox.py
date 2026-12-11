@@ -10,12 +10,13 @@ import re
 import secrets
 import time
 from dade_identity import load_p256_public_key, owner_id, verify_controller_credential, verify_device_authorization, verify_device_proof
-from dade_issuer import issuer_id, verify_signing_credential
+from dade_issuer import issuer_id, verify_signing_credential, verify_deed_with_issuer_trust
 from dade_lease import require, sign_map
 
 ASSET = "us.pajic.chomp.sandbox"
 PRODUCTION_ISSUER = bytes.fromhex("659ce993679e40805862d60d961f6ed8")
 TERMS = hashlib.sha256(b"Chomp sandbox only; no production rights").digest()
+PURCHASE_RIGHTS = {1:0,2:1,3:True,4:False,5:False,6:False,7:["macos","windows"]}
 
 def digest(*parts):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
@@ -31,6 +32,7 @@ def account_key(subject):
 class SandboxPurchaseIssuer:
     def __init__(self,store,root,credential,signer,clock=time.time):
         self.store=store
+        self.root_pem=root
         self.root=load_p256_public_key(root)
         self.issuer=issuer_id(self.root)
         require(self.issuer!=PRODUCTION_ISSUER,"production issuer forbidden")
@@ -92,14 +94,24 @@ class SandboxPurchaseIssuer:
         verify_device_proof(proof,dk,nonce,ASSET,1,owner,device[5])
         require(row["owner"] is None or row["owner"]==owner,"ownership anchor already bound; use owner-authorized recovery")
         deed=row["deed"];deed_id=row["deed_id"];credential=row.get("signing_credential")
-        if deed is None:
+        repair={}
+        if deed is not None:
+            # Only the exact historically issued sandbox policy is repairable.
+            # Verify the old signature, identity and bound deed before changing it.
+            previous=verify_deed_with_issuer_trust(deed,self.root_pem,credential,ASSET).deed
+            require(previous.owner_id==owner and previous.deed_id==deed_id,"stored sandbox deed binding mismatch")
+            if previous.rights=={**PURCHASE_RIGHTS,2:0}:
+                require(not row.get("offline_rights_repaired_at"),"sandbox deed repair already recorded")
+                repair={"offline_rights_repaired_at":now,"previous_deed_sha256":hashlib.sha256(deed).hexdigest()}
+            else:
+                require(previous.rights==PURCHASE_RIGHTS,"unexpected stored sandbox deed policy")
+        if deed is None or repair:
             require(self.credential.valid_from<=now<=self.credential.valid_until,"issuer credential inactive")
-            deed_id=secrets.token_bytes(16)
-            rights={1:0,2:0,3:True,4:False,5:False,6:False,7:["macos","windows"]}
-            deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:rights,7:now,8:TERMS},self.credential.signing_public_key,self.signer)
+            if deed is None:deed_id=secrets.token_bytes(16)
+            deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:PURCHASE_RIGHTS,7:now,8:TERMS},self.credential.signing_public_key,self.signer)
             credential=self.credential_raw
         # CAS against paid state and challenge. No signature returned if commit fails.
-        self.store.commit([({**row,"version":row["version"]+1,"owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":credential,"issued_at":row.get("issued_at") or now,"last_claim_at":now,"last_claim_device":device[5],"challenge":None,"challenge_until":0},row["version"])])
+        self.store.commit([({**row,**repair,"version":row["version"]+1,"owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":credential,"issued_at":row.get("issued_at") or now,"last_claim_at":now,"last_claim_device":device[5],"challenge":None,"challenge_until":0},row["version"])])
         return {"deed":deed,"deed_id":deed_id,"signing_credential":credential,"owner":owner}
 
     def block(self,order_id,subject):
