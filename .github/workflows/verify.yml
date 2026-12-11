@@ -36,6 +36,8 @@ jobs:
         run: |
           bash -n deploy/aws/setup-cloudshell.sh
           bash -n deploy/aws/activate-cloudshell.sh
+          bash -n deploy/aws/setup-purchase-sandbox.sh
+          python -m py_compile deploy/aws/configure-purchase-sandbox.py deploy/aws/connect-purchase-sandbox.py
 
       - name: Run verifier tests
         working-directory: reference/python

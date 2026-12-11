@@ -1,0 +1,3 @@
+# Dedicated purchase sandbox deployment
+
+Deploy only via `bash deploy/aws/setup-purchase-sandbox.sh` from an authenticated AWS CloudShell. This creates dedicated KMS keys, DynamoDB, API Gateway and Lambda in us-east-1; two extra KMS keys incur monthly charges plus usage. It reuses only the existing private deployment-artifact bucket. It verifies that the sandbox keys differ from the existing beta keys and never updates the beta application stack. The commerce token stays in the separate SSM SecureString. Only the sandbox endpoint and public trust materials are printed. No Stripe charge is created. The website must still be configured with dedicated test Stripe and commerce credentials and a separate staging database. Do not paste credentials into chat.
