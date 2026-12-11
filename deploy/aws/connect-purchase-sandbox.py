@@ -31,16 +31,19 @@ def main():
     config=json.loads(subprocess.check_output(["aws","ssm","get-parameter","--name","/pajic/deeds/purchase-sandbox/config","--with-decryption","--query","Parameter.Value","--output","text","--region","us-east-1"],text=True))
     commerce=config["commerce_token"]
     if len(commerce)<43:raise Stop("Invalid isolated commerce credential")
-    # Require an actual sandbox JSON response before handling credentials.
+    # Use the exact successful operator diagnostic HTTP client and user agent.
+    # No redirects, no credentials; preserve a fail-closed response check.
+    probe=subprocess.run(["curl","-sS","--max-time","15","-A","Pajic-Deeds/1.0","-w","\\n%{http_code}","https://id.pajic.it/api/chomp/sandbox-checkout"],capture_output=True,text=True,timeout=20)
+    if probe.returncode!=0:raise Stop("Sandbox endpoint probe failed; no changes made")
+    raw,sep,code=probe.stdout.rpartition("\n")
     try:
-        with opener.open("https://id.pajic.it/api/chomp/sandbox-checkout",timeout=15) as response:
-            status=response.status; data=json.loads(response.read(4096))
-    except urllib.error.HTTPError as exc:
-        status=exc.code
-        try:data=json.loads(exc.read(4096))
-        except (ValueError,UnicodeError):raise Stop("Sandbox route not deployed yet; no changes made") from None
-    if status not in (401,503) or data.get("error") not in ("Checkout is not available.","Sandbox database unavailable","Sign in with your personal ID."):
-        raise Stop("Sandbox route not deployed yet; no changes made")
+        data=json.loads(raw)
+        status=int(code)
+    except (ValueError,TypeError):
+        raise Stop("Sandbox endpoint returned non-JSON (HTTP "+code[:3]+"); no changes made") from None
+    if not isinstance(data,dict) or status not in (401,503) or data.get("error") not in ("Checkout is not available.","Sandbox database unavailable","Sign in with your personal ID."):
+        raise Stop("Unexpected sandbox response (HTTP "+str(status)+"); no changes made")
+    print("PASS: deployed sandbox endpoint verified.")
     # Never ask for or accept a live Stripe key.
     stripe_key=getpass.getpass("Paste your Stripe TEST secret key (hidden, sk_test_ or rk_test_): ").strip()
     if not re.fullmatch(r"(sk|rk)_test_[A-Za-z0-9_]+",stripe_key):raise Stop("Test key required. Live keys are rejected.")
