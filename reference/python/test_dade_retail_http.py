@@ -29,6 +29,8 @@ class PurchaseHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("account/challenge",{"asset":ASSET},"Bearer "+self.token)[0],401)
         self.assertEqual(self.request("account/challenge",{"asset":"us.pajic.chomp.sandbox"},"Bearer ID")[0],400)
         self.assertEqual(self.request("account/challenge",{"asset":ASSET},"Bearer ID")[0],200)
+        self.assertEqual(self.request("account/claim",{"asset":ASSET},"Bearer ID")[0],404)
+        self.assertEqual(self.request("account/exchange",{"asset":ASSET},"Bearer ID")[0],404)
     def test_read_only_status_separates_entitlement_and_issued_deed(self):
         t="Bearer "+self.token
         self.assertEqual(self.request("commerce/reconcile",self.body,t)[0],200)

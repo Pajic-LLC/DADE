@@ -21,7 +21,7 @@ class PurchaseService:
         path=env.get("PATH_INFO");method=env.get("REQUEST_METHOD")
         def respond(status,data):return self.respond(start,status,data)
         if path=="/health" and method=="GET":return respond("200 OK",{"status":"available","mode":"live","asset":ASSET,"issuer":self.issuer.issuer})
-        if path not in ("/v1/retail/commerce/reconcile","/v1/retail/commerce/status","/v1/retail/account/challenge","/v1/retail/account/claim"):return respond("404 Not Found",{"error":"Unknown endpoint"})
+        if path not in ("/v1/retail/commerce/reconcile","/v1/retail/commerce/status","/v1/retail/account/challenge","/v1/retail/account/activate","/v1/retail/account/devices","/v1/retail/account/revoke-device"):return respond("404 Not Found",{"error":"Unknown endpoint"})
         if method!="POST":return respond("405 Method Not Allowed",{"error":"Method not allowed"})
         try:
             authorization=env.get("HTTP_AUTHORIZATION","")
@@ -48,9 +48,18 @@ class PurchaseService:
                 fields(body,("asset",))
                 if body["asset"]!=ASSET:raise ValueError("retail only")
                 return respond("200 OK",{"asset":ASSET,"challenge":self.issuer.challenge(subject)})
+            if path.endswith("/devices"):
+                fields(body,("asset",))
+                if body["asset"]!=ASSET:raise ValueError("retail only")
+                return respond("200 OK",{"asset":ASSET,"devices":self.issuer.devices(subject)})
+            if path.endswith("/revoke-device"):
+                fields(body,("asset","device"))
+                if body["asset"]!=ASSET:raise ValueError("retail only")
+                self.issuer.revoke_device(subject,body["device"])
+                return respond("200 OK",{"asset":ASSET,"revoked":True})
             fields(body,("asset","challenge","anchor","controller","device","proof"))
             if body["asset"]!=ASSET:raise ValueError("retail only")
-            result=self.issuer.claim(subject,unhex(body["challenge"],32),unhex(body["anchor"]),unhex(body["controller"]),unhex(body["device"]),unhex(body["proof"]))
+            result=self.issuer.activate(subject,unhex(body["challenge"],32),unhex(body["anchor"]),unhex(body["controller"]),unhex(body["device"]),unhex(body["proof"]))
             return respond("200 OK",{"asset":ASSET,**result})
         except (ValueError,TypeError,KeyError,VerificationError,UnicodeError):
             return respond("400 Bad Request",{"error":"Request rejected"})

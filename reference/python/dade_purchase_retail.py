@@ -6,10 +6,12 @@ import secrets
 import time
 from dade_identity import load_p256_public_key, owner_id, verify_controller_credential, verify_device_authorization, verify_device_proof
 from dade_issuer import issuer_id, verify_signing_credential, verify_deed_with_issuer_trust
-from dade_lease import require, sign_map
+from dade_lease import require, sign_map, LEASE_DOMAIN
 
 ASSET = "us.pajic.chomp"
 PRODUCTION_ISSUER = bytes.fromhex("659ce993679e40805862d60d961f6ed8")
+ACCOUNT_LEASE_SECONDS = 86400
+MAX_ACCOUNT_DEVICES = 2
 PURCHASE_RIGHTS = {1:0,2:1,3:True,4:False,5:False,6:False,7:["macos","windows"]}
 
 def digest(*parts):
@@ -24,7 +26,7 @@ def account_key(subject):
     return "RA#"+digest(subject,ASSET)
 
 class RetailPurchaseIssuer:
-    def __init__(self,store,root,credential,signer,clock=time.time, *, expected_issuer, terms_sha256):
+    def __init__(self,store,root,credential,signer,clock=time.time, *, expected_issuer, terms_sha256, exchange_authorizer=None):
         self.store=store
         self.root_pem=root
         self.root=load_p256_public_key(root)
@@ -32,6 +34,7 @@ class RetailPurchaseIssuer:
         require(isinstance(expected_issuer,bytes) and len(expected_issuer)==16 and self.issuer==expected_issuer,"retail issuer mismatch")
         require(isinstance(terms_sha256,bytes) and len(terms_sha256)==32 and any(terms_sha256),"approved terms digest required")
         self.terms=terms_sha256
+        self.exchange_authorizer=exchange_authorizer
         self.credential=verify_signing_credential(credential,self.root,self.issuer)
         self.credential_raw=credential
         self.signer=signer
@@ -53,7 +56,7 @@ class RetailPurchaseIssuer:
             require(all(existing.get(k)==v for k,v in facts.items()),"order facts changed")
             if blocked:self.block(order_id,subject)
             return pk
-        row={"pk":pk,"version":1,"status":"blocked" if blocked else "paid","owner":None,"deed":None,"deed_id":None,"challenge":None,"challenge_until":0,**facts}
+        row={"pk":pk,"version":1,"status":"blocked" if blocked else "paid","owner":None,"deed":None,"deed_id":None,"challenge":None,"challenge_until":0,"access_mode":"account","devices":{},**facts}
         self.store.commit([(row,None),({"pk":ak,"version":1,"order":pk},None),({"pk":"RI#"+digest(intent),"version":1,"order":pk},None),({"pk":"RS#"+digest(session),"version":1,"order":pk},None)])
         return pk
 
@@ -61,7 +64,7 @@ class RetailPurchaseIssuer:
         account_key(subject)
         row=self.store.get(order_key(order_id))
         require(row is not None and row["subject"]==subject,"order mismatch")
-        return {"status":row["status"],"deed_id":row.get("deed_id"),"owner":row.get("owner"),
+        return {"status":row["status"],"access_mode":row.get("access_mode","account"),"device_count":sum(not d.get("revoked") for d in row.get("devices",{}).values()),"deed_id":row.get("deed_id"),"owner":row.get("owner"),
                 "issued_at":row.get("issued_at"),"last_claim_at":row.get("last_claim_at"),
                 "last_claim_device":row.get("last_claim_device")}
 
@@ -69,7 +72,7 @@ class RetailPurchaseIssuer:
         idx=self.store.get(account_key(subject))
         require(idx is not None,"no retail purchase")
         row=self.store.get(idx["order"])
-        require(row is not None and row["subject"]==subject and row["status"]=="paid","purchase unavailable")
+        require(row is not None and row["subject"]==subject and row["status"]=="paid" and row.get("access_mode","account")=="account","account access unavailable")
         return row
 
     def challenge(self,subject):
@@ -78,8 +81,8 @@ class RetailPurchaseIssuer:
         self.store.commit([({**row,"version":row["version"]+1,"challenge":nonce,"challenge_until":self.now()+120},row["version"])])
         return nonce
 
-    def claim(self,subject,nonce,anchor_pem,controller_raw,device_raw,proof):
-        row=self._account_order(subject);now=self.now()
+    def _proof(self,row,nonce,anchor_pem,controller_raw,device_raw,proof):
+        now=self.now()
         require(isinstance(nonce,bytes) and len(nonce)==32 and row["challenge"]==nonce and now<row["challenge_until"],"invalid or expired challenge")
         require(all(isinstance(x,bytes) and 0<len(x)<=65536 for x in (anchor_pem,controller_raw,device_raw,proof)),"invalid credentials")
         anchor=load_p256_public_key(anchor_pem);owner=owner_id(anchor)
@@ -88,19 +91,54 @@ class RetailPurchaseIssuer:
         device,dk=verify_device_authorization(device_raw,ck,owner,controller[4])
         require(1 in device[7] and controller[7]<=device[8]<=now<=device.get(9,now),"device inactive")
         verify_device_proof(proof,dk,nonce,ASSET,1,owner,device[5])
-        require(row["owner"] is None or row["owner"]==owner,"ownership anchor already bound; use owner-authorized recovery")
-        deed=row["deed"];deed_id=row["deed_id"];credential=row.get("signing_credential")
-        if deed is not None:
-            previous=verify_deed_with_issuer_trust(deed,self.root_pem,credential,ASSET).deed
-            require(previous.owner_id==owner and previous.deed_id==deed_id and previous.rights==PURCHASE_RIGHTS,"stored retail deed binding mismatch")
-        else:
-            require(self.credential.valid_from<=now<=self.credential.valid_until,"issuer credential inactive")
-            deed_id=secrets.token_bytes(16)
-            deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:PURCHASE_RIGHTS,7:now,8:self.terms},self.credential.signing_public_key,self.signer)
-            credential=self.credential_raw
-        # CAS against paid state and challenge. No signature returned if commit fails.
-        self.store.commit([({**row,"version":row["version"]+1,"owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":credential,"issued_at":row.get("issued_at") or now,"last_claim_at":now,"last_claim_device":device[5],"challenge":None,"challenge_until":0},row["version"])])
-        return {"deed":deed,"deed_id":deed_id,"signing_credential":credential,"owner":owner}
+        return owner,device[5]
+
+    def activate(self,subject,nonce,anchor_pem,controller_raw,device_raw,proof):
+        """Account access is renewable device-bound temporary use, never title."""
+        row=self._account_order(subject);now=self.now()
+        owner,device=self._proof(row,nonce,anchor_pem,controller_raw,device_raw,proof)
+        require(self.credential.valid_from<=now<self.credential.valid_until,"issuer credential inactive")
+        devices={k:v for k,v in row.get("devices",{}).items() if not(v.get("revoked") and v["expires"]<=now)}
+        key=device.hex();old=devices.get(key)
+        if old is None:require(len(devices)<MAX_ACCOUNT_DEVICES,"account device limit reached")
+        else:require(not old.get("revoked") and old["owner"]==owner,"device revoked or owner mismatch")
+        expiry=min(now+ACCOUNT_LEASE_SECONDS,self.credential.valid_until)
+        require(expiry>now,"issuer credential inactive")
+        sequence=(old["sequence"] if old else 0)+1
+        # This is a temporary authorization artifact using existing DADE1
+        # fixed-time rights, not a permanent deed. A distinct lease is mandatory.
+        deed_id=secrets.token_bytes(16)
+        rights={**PURCHASE_RIGHTS,1:1,8:expiry}
+        deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:rights,7:now,8:self.terms},self.credential.signing_public_key,self.signer)
+        lease=sign_map({1:LEASE_DOMAIN,2:self.issuer,3:deed_id,4:owner,5:device,6:ASSET,7:now,8:expiry,9:sequence,10:secrets.token_bytes(16)},self.credential.signing_public_key,self.signer)
+        devices[key]={"owner":owner,"sequence":sequence,"expires":expiry,"revoked":False}
+        self.store.commit([({**row,"version":row["version"]+1,"devices":devices,"challenge":None,"challenge_until":0},row["version"])])
+        return {"kind":"account-access","deed":deed,"deed_id":deed_id,"deed_credential":self.credential_raw,"lease":lease,"lease_credential":self.credential_raw,"expires":expiry}
+
+    def devices(self,subject):
+        row=self._account_order(subject)
+        return [{"device":k,"expires":v["expires"],"revoked":v.get("revoked",False)} for k,v in row.get("devices",{}).items()]
+
+    def revoke_device(self,subject,device):
+        row=self._account_order(subject);devices=row.get("devices",{})
+        require(isinstance(device,str) and device in devices,"unknown device")
+        devices={**devices,device:{**devices[device],"revoked":True}}
+        self.store.commit([({**row,"version":row["version"]+1,"devices":devices},row["version"])])
+
+    def exchange(self,subject,nonce,anchor_pem,controller_raw,device_raw,proof,approval):
+        """One-way conversion. An independent, fresh passkey-approved exchange
+        authorization is required; ordinary ID bearer authentication is not approval.
+        No HTTP exchange route is exposed until that authorizer is integrated."""
+        row=self._account_order(subject);now=self.now()
+        owner,device=self._proof(row,nonce,anchor_pem,controller_raw,device_raw,proof)
+        require(callable(self.exchange_authorizer) and self.exchange_authorizer(approval,subject,row["pk"],owner,device,nonce),"explicit exchange approval required")
+        require(all(d["expires"]<=now for d in row.get("devices",{}).values()),"account access must expire before exchange")
+        require(self.credential.valid_from<=now<self.credential.valid_until,"issuer credential inactive")
+        require(row.get("deed") is None,"already exchanged")
+        deed_id=secrets.token_bytes(16)
+        deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:PURCHASE_RIGHTS,7:now,8:self.terms},self.credential.signing_public_key,self.signer)
+        self.store.commit([({**row,"version":row["version"]+1,"access_mode":"detached","owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":self.credential_raw,"issued_at":now,"challenge":None,"challenge_until":0},row["version"])])
+        return {"kind":"permanent-deed","deed":deed,"deed_id":deed_id,"signing_credential":self.credential_raw,"owner":owner}
 
     def block(self,order_id,subject):
         """Refund or dispute review blocks further claims, not offline use of an issued deed."""
