@@ -144,32 +144,46 @@ pub fn read_sequence(path: &Path) -> Result<Option<u64>, String> {
 }
 
 pub fn remember_sequence(path: &Path, sequence: u64) -> Result<(), String> {
-    if read_sequence(path)?.is_some_and(|current| current >= sequence) {
-        return Ok(());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    use rand_core::{OsRng, RngCore};
+    let parent=path.parent().ok_or_else(|| format!("{} has no parent directory",path.display()))?;
+    fs::create_dir_all(parent).map_err(|e|format!("could not create {}: {e}",parent.display()))?;
+    // A distinct lock for each sequence, shared across threads and processes.
+    // Never unlink the lock while another verifier might hold it.
+    let lock_path=path.with_extension("seq.lock");
+    let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path)
+        .map_err(|e|format!("could not open sequence lock: {e}"))?;
+    lock.lock().map_err(|e|format!("could not lock sequence: {e}"))?;
+    if read_sequence(path)?.is_some_and(|current|current>=sequence){return Ok(());}
+    let mut nonce=[0u8;16];OsRng.fill_bytes(&mut nonce);
+    let temporary=parent.join(format!(".seq-{}.tmp",hex::encode(nonce)));
+    let result=(||{
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+            .map_err(|e|format!("could not create {}: {e}",temporary.display()))?;
+        writeln!(file,"{sequence}").and_then(|_|file.sync_all()).map_err(|e|format!("could not sync sequence: {e}"))?;
+        drop(file);
+        fs::rename(&temporary,path).map_err(|e|format!("could not install {}: {e}",path.display()))?;
+        #[cfg(unix)]
+        fs::File::open(parent).and_then(|d|d.sync_all()).map_err(|e|format!("could not sync sequence directory: {e}"))?;
+        Ok(())
+    })();
+    if result.is_err(){let _=fs::remove_file(&temporary);}
+    result
+}
 
-    let temporary = path.with_extension("tmp");
-    {
-        let mut file = fs::File::create(&temporary)
-            .map_err(|error| format!("could not create {}: {error}", temporary.display()))?;
-        writeln!(file, "{sequence}")
-            .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("could not sync {}: {error}", temporary.display()))?;
+#[cfg(test)]
+mod sequence_tests {
+    use super::*;
+    #[test]
+    fn concurrent_sequence_writers_never_rollback_or_share_temporary_files() {
+        use rand_core::{OsRng,RngCore};
+        let mut nonce=[0u8;16];OsRng.fill_bytes(&mut nonce);
+        let root=std::env::temp_dir().join(format!("dade-seq-{}",hex::encode(nonce)));
+        let path=root.join("issuer.seq");
+        let threads:Vec<_>=(1..=24).map(|n|{let p=path.clone();std::thread::spawn(move||remember_sequence(&p,n).unwrap())}).collect();
+        for thread in threads{thread.join().unwrap();}
+        assert_eq!(read_sequence(&path).unwrap(),Some(24));
+        remember_sequence(&path,1).unwrap();
+        assert_eq!(read_sequence(&path).unwrap(),Some(24));
+        fs::remove_dir_all(root).unwrap();
     }
-
-    #[cfg(target_os = "windows")]
-    if path.exists() {
-        fs::remove_file(path)
-            .map_err(|error| format!("could not replace {}: {error}", path.display()))?;
-    }
-
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("could not install {}: {error}", path.display()))?;
-    Ok(())
 }
