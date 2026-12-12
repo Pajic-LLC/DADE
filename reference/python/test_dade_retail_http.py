@@ -46,3 +46,18 @@ class PurchaseHTTPTests(unittest.TestCase):
         self.assertNotIn("signing_credential",data)
         self.assertEqual(self.request("commerce/reconcile",{**self.body,"action":"block"},t)[0],200)
         self.assertEqual(self.request("commerce/status",body,t)[1]["status"],"blocked")
+
+    def test_device_management_is_bound_to_live_order_and_service(self):
+        t="Bearer "+self.token
+        self.assertEqual(self.request("commerce/reconcile",self.body,t)[0],200)
+        body={k:self.body[k] for k in ("mode","asset","order_id","subject")}
+        self.assertEqual(self.request("commerce/devices",body,"Bearer ID")[0],401)
+        self.assertEqual(self.request("commerce/devices",{**body,"subject":"id:ZZZZZZZZ"},t)[0],400)
+        self.assertEqual(self.request("commerce/devices",{**body,"order_id":"12345678-1234-1234-1234-123456789abd"},t)[0],400)
+        self.assertEqual(self.request("commerce/devices",body,t)[1]["devices"],[])
+        i=self.fixture.i
+        i.activate(*self.fixture.args_for(i.challenge(self.fixture.subject)))
+        device=self.request("commerce/devices",body,t)[1]["devices"][0]
+        self.assertEqual(self.request("commerce/revoke-device",{**body,"device":device["device"]},t)[0],200)
+        self.assertTrue(self.request("commerce/devices",body,t)[1]["devices"][0]["revoked"])
+        self.assertEqual(self.request("commerce/revoke-device",{**body,"device":"0"*32},t)[0],400)

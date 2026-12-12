@@ -23,7 +23,7 @@ class PurchaseService:
         path=env.get("PATH_INFO");method=env.get("REQUEST_METHOD")
         def respond(status,data):return self.respond(start,status,data)
         if path=="/health" and method=="GET":return respond("200 OK",{"status":"available","mode":"live","asset":ASSET,"issuer":self.issuer.issuer})
-        if path not in ("/v1/retail/commerce/reconcile","/v1/retail/commerce/status","/v1/retail/account/challenge","/v1/retail/account/activate","/v1/retail/account/devices","/v1/retail/account/revoke-device","/v1/retail/account/exchange-prepare","/v1/retail/account/exchange-challenge","/v1/retail/account/exchange-finish","/v1/retail/account/exchange-cancel","/v1/retail/exchange/details","/v1/retail/exchange/approve"):return respond("404 Not Found",{"error":"Unknown endpoint"})
+        if path not in ("/v1/retail/commerce/reconcile","/v1/retail/commerce/status","/v1/retail/commerce/devices","/v1/retail/commerce/revoke-device","/v1/retail/account/challenge","/v1/retail/account/activate","/v1/retail/account/devices","/v1/retail/account/revoke-device","/v1/retail/account/exchange-prepare","/v1/retail/account/exchange-challenge","/v1/retail/account/exchange-finish","/v1/retail/account/exchange-cancel","/v1/retail/exchange/details","/v1/retail/exchange/approve"):return respond("404 Not Found",{"error":"Unknown endpoint"})
         if method!="POST":return respond("405 Method Not Allowed",{"error":"Method not allowed"})
         try:
             authorization=env.get("HTTP_AUTHORIZATION","")
@@ -40,6 +40,15 @@ class PurchaseService:
                 return respond("200 OK",self.issuer.approve_exchange(body["subject"],body["exchange_id"],body["order_id"],unhex(body["owner"]),unhex(body["device"])))
             if path.startswith("/v1/retail/commerce/"):
                 if not hmac.compare_digest(authorization,"Bearer "+self.token):return respond("401 Unauthorized",{"error":"Unauthorized"})
+                if path.endswith("/devices") or path.endswith("/revoke-device"):
+                    body=read_json(env)
+                    removing=path.endswith("/revoke-device")
+                    fields(body,("mode","asset","order_id","subject")+(("device",) if removing else ()))
+                    if body["mode"]!="live" or body["asset"]!=ASSET:raise ValueError("retail only")
+                    status=self.issuer.order_status(body["order_id"],body["subject"])
+                    if status["status"]!="paid" or status["access_mode"]!="account":raise ValueError("account license required")
+                    if removing:self.issuer.revoke_device(body["subject"],body["device"])
+                    return respond("200 OK",{"mode":"live","asset":ASSET,"order_id":body["order_id"],"devices":self.issuer.devices(body["subject"])})
                 if path.endswith("/status"):
                     body=read_json(env)
                     fields(body,("mode","asset","order_id","subject"))

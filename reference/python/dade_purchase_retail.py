@@ -118,7 +118,7 @@ class RetailPurchaseIssuer:
 
     def devices(self,subject):
         row=self._account_order(subject)
-        return [{"device":k,"expires":v["expires"],"revoked":v.get("revoked",False)} for k,v in row.get("devices",{}).items()]
+        return [{"device":k,"expires":v["expires"],"revoked":v.get("revoked",False)} for k,v in row.get("devices",{}).items() if not(v.get("revoked") and v["expires"]<=self.now())]
 
     def revoke_device(self,subject,device):
         row=self._account_order(subject);devices=row.get("devices",{})
