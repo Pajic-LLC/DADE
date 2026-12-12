@@ -33,19 +33,35 @@ class PurchaseTests(unittest.TestCase):
         with self.assertRaises(VerificationError):self.i.activate(*self.args_for(n))
         self.i.revoke_device(self.subject,device_id(DEVICE.public_key()).hex())
         with self.assertRaises(VerificationError):self.i.activate(*self.args_for(self.i.challenge(self.subject)))
-    def test_exchange_requires_independent_approval_and_stops_account_access(self):
+    def test_exchange_requires_destination_and_approval_then_recovers_identical_deed(self):
         self.i.register_paid(*self.args)
         n=self.i.challenge(self.subject)
-        with self.assertRaises(VerificationError):self.i.exchange(*self.args_for(n),True)
-        self.i.exchange_authorizer=lambda approval,*args:approval=="approved"
-        r=self.i.exchange(*self.args_for(n),"approved")
-        deed=verify_deed_with_issuer_trust(r["deed"],pem(ISSUER_ROOT),r["signing_credential"],ASSET).deed
-        self.assertEqual(deed.rights[1],0);self.assertEqual(self.i.order_status(self.order,self.subject)["access_mode"],"detached")
+        with self.assertRaises(VerificationError):self.i.prepare_exchange(*self.args_for(n))
+        self.i.exchange_authorizer=lambda *args:True
+        e=self.i.prepare_exchange(*self.args_for(n));eid=e["exchange_id"]
+        with self.assertRaises(VerificationError):self.i.exchange_challenge(self.subject,eid)
+        with self.assertRaises(VerificationError):self.i.approve_exchange(self.subject,eid,self.order,b"wrong",e["device"])
+        self.i.approve_exchange(self.subject,eid,self.order,e["owner"],e["device"])
         with self.assertRaises(VerificationError):self.i.challenge(self.subject)
-    def test_no_exchange_with_outstanding_account_lease(self):
+        n=self.i.exchange_challenge(self.subject,eid)
+        r=self.i.finish_exchange(self.subject,eid,*self.args_for(n)[1:])
+        deed=verify_deed_with_issuer_trust(r["deed"],pem(ISSUER_ROOT),r["signing_credential"],ASSET).deed
+        self.assertEqual(deed.rights[1],0)
+        self.assertEqual(self.i.order_status(self.order,self.subject)["access_mode"],"detached")
+        n=self.i.exchange_challenge(self.subject,eid)
+        self.assertEqual(r,self.i.finish_exchange(self.subject,eid,*self.args_for(n)[1:]))
+        with self.assertRaises(VerificationError):self.i.challenge(self.subject)
+        with self.assertRaises(VerificationError):self.i.cancel_exchange(self.subject,eid)
+    def test_freeze_drain_and_cancel(self):
         self.i.register_paid(*self.args);self.i.activate(*self.args_for(self.i.challenge(self.subject)))
         self.i.exchange_authorizer=lambda *args:True
-        with self.assertRaises(VerificationError):self.i.exchange(*self.args_for(self.i.challenge(self.subject)),"approved")
+        e=self.i.prepare_exchange(*self.args_for(self.i.challenge(self.subject)));eid=e["exchange_id"]
+        approved=self.i.approve_exchange(self.subject,eid,self.order,e["owner"],e["device"])
+        self.assertEqual(approved["ready_at"],self.clock+ACCOUNT_LEASE_SECONDS)
+        with self.assertRaises(VerificationError):self.i.exchange_challenge(self.subject,eid)
+        with self.assertRaises(VerificationError):self.i.challenge(self.subject)
+        self.i.cancel_exchange(self.subject,eid)
+        self.i.challenge(self.subject)
     def test_no_test_session_and_duplicate_intent(self):
         with self.assertRaises(VerificationError):self.i.register_paid(self.order,self.subject,"cs_test_abc","pi_test","US",1299)
         self.i.register_paid(*self.args)

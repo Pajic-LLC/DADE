@@ -25,6 +25,7 @@ def config_service():
     store.get("health-probe")
     issuer=RetailPurchaseIssuer(store,root,credential,signer.sign,expected_issuer=PRODUCTION_ISSUER,terms_sha256=bytes.fromhex(settings["terms_sha256"]))
     if signer.public_key.public_numbers()!=issuer.credential.signing_public_key.public_numbers():raise ValueError("signing key mismatch")
+    # Do not enable exchange until a trusted hardware destination verifier is provisioned.
     service=PurchaseService(issuer,settings["commerce_token"],IDAccountAuth(os.environ["DEEDS_RETAIL_ID_CLIENT_ID"]))
     _cached=(time.monotonic()+60,service)
     return service

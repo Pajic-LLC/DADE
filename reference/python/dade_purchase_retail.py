@@ -72,7 +72,7 @@ class RetailPurchaseIssuer:
         idx=self.store.get(account_key(subject))
         require(idx is not None,"no retail purchase")
         row=self.store.get(idx["order"])
-        require(row is not None and row["subject"]==subject and row["status"]=="paid" and row.get("access_mode","account")=="account","account access unavailable")
+        require(row is not None and row["subject"]==subject and row["status"]=="paid" and row.get("access_mode","account")=="account" and not (row.get("exchange") or {}).get("approved_at"),"account access unavailable")
         return row
 
     def challenge(self,subject):
@@ -125,20 +125,76 @@ class RetailPurchaseIssuer:
         devices={**devices,device:{**devices[device],"revoked":True}}
         self.store.commit([({**row,"version":row["version"]+1,"devices":devices},row["version"])])
 
-    def exchange(self,subject,nonce,anchor_pem,controller_raw,device_raw,proof,approval):
-        """One-way conversion. An independent, fresh passkey-approved exchange
-        authorization is required; ordinary ID bearer authentication is not approval.
-        No HTTP exchange route is exposed until that authorizer is integrated."""
+    def _paid_order(self,subject):
+        idx=self.store.get(account_key(subject))
+        require(idx is not None,"no retail purchase")
+        row=self.store.get(idx["order"])
+        require(row is not None and row["subject"]==subject and row["status"]=="paid","purchase unavailable")
+        return row
+
+    def prepare_exchange(self,subject,nonce,anchor_pem,controller_raw,device_raw,proof):
         row=self._account_order(subject);now=self.now()
         owner,device=self._proof(row,nonce,anchor_pem,controller_raw,device_raw,proof)
-        require(callable(self.exchange_authorizer) and self.exchange_authorizer(approval,subject,row["pk"],owner,device,nonce),"explicit exchange approval required")
-        require(all(d["expires"]<=now for d in row.get("devices",{}).values()),"account access must expire before exchange")
-        require(self.credential.valid_from<=now<self.credential.valid_until,"issuer credential inactive")
         require(row.get("deed") is None,"already exchanged")
-        deed_id=secrets.token_bytes(16)
-        deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:PURCHASE_RIGHTS,7:now,8:self.terms},self.credential.signing_public_key,self.signer)
-        self.store.commit([({**row,"version":row["version"]+1,"access_mode":"detached","owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":self.credential_raw,"issued_at":now,"challenge":None,"challenge_until":0},row["version"])])
-        return {"kind":"permanent-deed","deed":deed,"deed_id":deed_id,"signing_credential":self.credential_raw,"owner":owner}
+        # Possession proof alone does not prove a key is hardware backed.
+        # Runtime must supply a reviewed destination verifier before enabling.
+        require(callable(self.exchange_authorizer) and self.exchange_authorizer(subject,owner,device,anchor_pem,controller_raw,device_raw),"destination authorization required")
+        e={"id":secrets.token_hex(16),"owner":owner,"device":device,"expires":now+600,"approved_at":None}
+        self.store.commit([({**row,"version":row["version"]+1,"exchange":e,"challenge":None,"challenge_until":0},row["version"])])
+        return self.exchange_details(subject,e["id"])
+
+    def exchange_details(self,subject,exchange_id):
+        row=self._paid_order(subject);e=row.get("exchange") or {}
+        require(e.get("id")==exchange_id,"exchange mismatch")
+        require(e.get("approved_at") is not None or self.now()<e["expires"],"exchange expired")
+        return {"exchange_id":e["id"],"order_id":row["pk"][3:],"owner":e["owner"],"device":e["device"],"approved":e["approved_at"] is not None,"ready_at":e.get("ready_at"),"expires":e["expires"],"access_mode":row.get("access_mode","account")}
+
+    def approve_exchange(self,subject,exchange_id,order_id,owner,device):
+        """Only the separately authenticated ID step-up service can call this."""
+        row=self._paid_order(subject);e=row.get("exchange") or {};now=self.now()
+        require(row["pk"]==order_key(order_id) and e.get("id")==exchange_id and e.get("owner")==owner and e.get("device")==device,"exchange binding mismatch")
+        require(row.get("access_mode","account")=="account","already detached")
+        if e.get("approved_at") is not None:return self.exchange_details(subject,exchange_id)
+        require(now<e["expires"],"exchange expired")
+        ready=max([now]+[d["expires"] for d in row.get("devices",{}).values()])
+        e={**e,"approved_at":now,"ready_at":ready,"expires":ready+7*86400}
+        self.store.commit([({**row,"version":row["version"]+1,"exchange":e,"challenge":None,"challenge_until":0},row["version"])])
+        return self.exchange_details(subject,exchange_id)
+
+    def cancel_exchange(self,subject,exchange_id):
+        row=self._paid_order(subject);e=row.get("exchange") or {}
+        require(e.get("id")==exchange_id and row.get("access_mode","account")=="account","exchange unavailable")
+        self.store.commit([({**row,"version":row["version"]+1,"exchange":None,"challenge":None,"challenge_until":0},row["version"])])
+
+    def exchange_challenge(self,subject,exchange_id):
+        row=self._paid_order(subject);e=row.get("exchange") or {};now=self.now()
+        require(e.get("id")==exchange_id and e.get("approved_at") is not None,"exchange not approved")
+        require(row.get("access_mode")=="detached" or e["ready_at"]<=now<e["expires"],"exchange not ready")
+        nonce=secrets.token_bytes(32)
+        self.store.commit([({**row,"version":row["version"]+1,"challenge":nonce,"challenge_until":now+120},row["version"])])
+        return nonce
+
+    def finish_exchange(self,subject,exchange_id,nonce,anchor_pem,controller_raw,device_raw,proof):
+        row=self._paid_order(subject);e=row.get("exchange") or {};now=self.now()
+        require(e.get("id")==exchange_id and e.get("approved_at") is not None,"exchange not approved")
+        owner,device=self._proof(row,nonce,anchor_pem,controller_raw,device_raw,proof)
+        require(e["owner"]==owner and e["device"]==device,"destination changed")
+        if row.get("access_mode")=="detached":
+            # Lost response recovery: only same destination and fresh proof,
+            # return identical signed title, never issue a second one.
+            deed=row["deed"];deed_id=row["deed_id"];credential=row["signing_credential"]
+            verified=verify_deed_with_issuer_trust(deed,self.root_pem,credential,ASSET).deed
+            require(verified.owner_id==owner and verified.deed_id==deed_id and verified.rights==PURCHASE_RIGHTS,"stored deed mismatch")
+            next_row=row
+        else:
+            require(e["ready_at"]<=now<e["expires"] and all(d["expires"]<=now for d in row.get("devices",{}).values()),"account authorizations still active")
+            require(self.credential.valid_from<=now<self.credential.valid_until,"issuer credential inactive")
+            require(row.get("deed") is None,"already exchanged")
+            deed_id=secrets.token_bytes(16);credential=self.credential_raw
+            deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:PURCHASE_RIGHTS,7:now,8:self.terms},self.credential.signing_public_key,self.signer)
+            next_row={**row,"access_mode":"detached","owner":owner,"deed":deed,"deed_id":deed_id,"signing_credential":credential,"issued_at":now}
+        self.store.commit([({**next_row,"version":row["version"]+1,"challenge":None,"challenge_until":0},row["version"])])
+        return {"kind":"permanent-deed","deed":deed,"deed_id":deed_id,"signing_credential":credential,"owner":owner}
 
     def block(self,order_id,subject):
         """Refund or dispute review blocks further claims, not offline use of an issued deed."""
