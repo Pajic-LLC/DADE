@@ -1,0 +1,98 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Isolated Chomp purchase retail. Never deploy over beta or sandbox.
+Parameters:
+  RootKeyArn:
+    Type: String
+  OperationalKeyArn:
+    Type: String
+  ConfigParameter:
+    Type: String
+    Default: /pajic/deeds/purchase-retail/config
+    AllowedPattern: '/pajic/deeds/purchase-retail/[a-zA-Z0-9_-]+'
+  IDClientId:
+    Type: String
+    Default: chomp-desktop-v1
+Resources:
+  RetailTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+  RetailApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+  RetailFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .build/issuer/
+      Handler: dade_retail_lambda.lambda_handler
+      Runtime: python3.12
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 25
+      Environment:
+        Variables:
+          DEEDS_RETAIL_MODE: live
+          DEEDS_RETAIL_TABLE: !Ref RetailTable
+          DEEDS_RETAIL_CONFIG_PARAMETER: !Ref ConfigParameter
+          DEEDS_RETAIL_SIGNING_KEY_ARN: !Ref OperationalKeyArn
+          DEEDS_RETAIL_ID_CLIENT_ID: !Ref IDClientId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt RetailTable.Arn
+            - Effect: Allow
+              Action: kms:GetPublicKey
+              Resource: !Ref OperationalKeyArn
+            - Effect: Allow
+              Action: kms:Sign
+              Resource: !Ref OperationalKeyArn
+              Condition:
+                StringEquals:
+                  'kms:SigningAlgorithm': ECDSA_SHA_256
+            - Effect: Deny
+              Action: 'kms:*'
+              Resource: !Ref RootKeyArn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ConfigParameter}'
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RetailApi
+            Path: /{proxy+}
+            Method: ANY
+  RetailLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${RetailFunction}'
+      RetentionInDays: 14
+Outputs:
+  Endpoint:
+    Value: !Sub 'https://${RetailApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  TableName:
+    Value: !Ref RetailTable
+  FunctionName:
+    Value: !Ref RetailFunction
