@@ -107,11 +107,12 @@ class RetailPurchaseIssuer:
         sequence=(old["sequence"] if old else 0)+1
         # This is a temporary authorization artifact using existing DADE1
         # fixed-time rights, not a permanent deed. A distinct lease is mandatory.
-        deed_id=secrets.token_bytes(16)
+        deed_id=old.get("deed_id") if old else None
+        if deed_id is None:deed_id=secrets.token_bytes(16)
         rights={**PURCHASE_RIGHTS,1:1,8:expiry}
         deed=sign_map({1:1,2:deed_id,3:ASSET,4:self.issuer,5:owner,6:rights,7:now,8:self.terms},self.credential.signing_public_key,self.signer)
         lease=sign_map({1:LEASE_DOMAIN,2:self.issuer,3:deed_id,4:owner,5:device,6:ASSET,7:now,8:expiry,9:sequence,10:secrets.token_bytes(16)},self.credential.signing_public_key,self.signer)
-        devices[key]={"owner":owner,"sequence":sequence,"expires":expiry,"revoked":False}
+        devices[key]={"owner":owner,"sequence":sequence,"expires":expiry,"revoked":False,"deed_id":deed_id}
         self.store.commit([({**row,"version":row["version"]+1,"devices":devices,"challenge":None,"challenge_until":0},row["version"])])
         return {"kind":"account-access","deed":deed,"deed_id":deed_id,"deed_credential":self.credential_raw,"lease":lease,"lease_credential":self.credential_raw,"expires":expiry}
 
