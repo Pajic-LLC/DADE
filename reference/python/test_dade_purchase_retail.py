@@ -53,11 +53,13 @@ class PurchaseTests(unittest.TestCase):
         with self.assertRaises(VerificationError):self.i.challenge(self.subject)
         with self.assertRaises(VerificationError):self.i.cancel_exchange(self.subject,eid)
     def test_freeze_drain_and_cancel(self):
-        self.i.register_paid(*self.args);self.i.activate(*self.args_for(self.i.challenge(self.subject)))
+        self.i.register_paid(*self.args);lease=self.i.activate(*self.args_for(self.i.challenge(self.subject)))
         self.i.exchange_authorizer=lambda *args:True
         e=self.i.prepare_exchange(*self.args_for(self.i.challenge(self.subject)));eid=e["exchange_id"]
         approved=self.i.approve_exchange(self.subject,eid,self.order,e["owner"],e["device"])
-        self.assertEqual(approved["ready_at"],self.clock+ACCOUNT_LEASE_SECONDS)
+        self.assertEqual(approved["ready_at"],lease["expires"])
+        self.assertLessEqual(lease["expires"],self.clock+ACCOUNT_LEASE_SECONDS)
+        self.assertLessEqual(lease["expires"],self.i.credential.valid_until)
         with self.assertRaises(VerificationError):self.i.exchange_challenge(self.subject,eid)
         with self.assertRaises(VerificationError):self.i.challenge(self.subject)
         self.i.cancel_exchange(self.subject,eid)
