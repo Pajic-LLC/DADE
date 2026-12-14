@@ -102,6 +102,49 @@ pub fn advance_snapshot(key: &str, sequence: u64, digest: [u8; 32]) -> Result<bo
     Ok(true)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseMark {
+    pub sequence: u64,
+    pub time: u64,
+    pub digest: Option<[u8; 32]>,
+}
+
+impl LeaseMark {
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != 16 && bytes.len() != 48 {
+            return Err("invalid protected lease state length".into());
+        }
+        let mark = Mark::decode(&bytes[..16])?;
+        Ok(Self { sequence: mark.sequence, time: mark.time,
+            digest: if bytes.len() == 48 { Some(bytes[16..].try_into().unwrap()) } else { None } })
+    }
+
+    pub fn permits(self, sequence: u64, time: u64, digest: [u8; 32]) -> bool {
+        time >= self.time && (sequence > self.sequence ||
+            (sequence == self.sequence && self.digest.is_none_or(|old| old == digest)))
+    }
+
+    fn encode(sequence: u64, time: u64, digest: [u8; 32]) -> [u8; 48] {
+        let mut raw = [0u8; 48];
+        raw[..16].copy_from_slice(&Mark { sequence, time }.encode());
+        raw[16..].copy_from_slice(&digest);
+        raw
+    }
+}
+
+pub fn read_lease(key: &str) -> Result<Option<LeaseMark>, String> {
+    platform_read(key)?.map(|raw| LeaseMark::decode(&raw)).transpose()
+}
+
+/// Caller holds the canonical retail-state lock.
+pub fn advance_lease(key: &str, sequence: u64, time: u64, digest: [u8; 32]) -> Result<bool, String> {
+    if let Some(old) = read_lease(key)? {
+        if !old.permits(sequence, time, digest) { return Ok(false); }
+    }
+    platform_write(key, &LeaseMark::encode(sequence, time, digest))?;
+    Ok(true)
+}
+
 #[cfg(target_os = "macos")]
 fn platform_read(key: &str) -> Result<Option<Vec<u8>>,String> {
     use security_framework::passwords::get_generic_password;
@@ -197,5 +240,20 @@ mod tests {
         assert!(!legacy.permits(7, digest));
         assert!(SnapshotMark::decode(&[0; 47]).is_err());
         assert!(SnapshotMark::decode(&Mark { sequence: 8, time: 1 }.encode()).is_err());
+    }
+    #[test]
+    fn lease_mark_rejects_equivocation_and_clock_rollback() {
+        let digest = [1u8; 32];
+        let old = LeaseMark::decode(&LeaseMark::encode(8, 20, digest)).unwrap();
+        assert!(old.permits(8, 21, digest));
+        assert!(!old.permits(8, 21, [2;32]));
+        assert!(!old.permits(7, 21, digest));
+        assert!(!old.permits(9, 19, [2;32]));
+        assert!(old.permits(9, 21, [2;32]));
+        let legacy = LeaseMark::decode(&Mark {sequence:8,time:20}.encode()).unwrap();
+        assert!(legacy.permits(8, 20, digest));
+        assert!(!legacy.permits(7, 20, digest));
+        assert!(!legacy.permits(8, 19, digest));
+        assert!(LeaseMark::decode(&[0;47]).is_err());
     }
 }
