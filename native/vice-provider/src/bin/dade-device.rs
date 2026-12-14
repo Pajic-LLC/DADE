@@ -20,7 +20,7 @@ fn parse_device_id(value: &str) -> Result<[u8; 16], String> {
 
 #[cfg(target_os = "macos")]
 fn run() -> Result<(), String> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
 
     let mut arguments = std::env::args().skip(1);
     let Some(command) = arguments.next() else {
@@ -36,7 +36,7 @@ fn run() -> Result<(), String> {
                 return Err("enroll-macos does not accept arguments".to_string());
             }
             let enrollment = device_signer::enroll_macos_secure_enclave()?;
-            let public_key = enrollment.public_key.to_encoded_point(false);
+            let public_key = enrollment.public_key.to_sec1_point(false);
             println!("device_id={}", hex::encode(enrollment.device_id));
             println!(
                 "application_label={}",
@@ -120,7 +120,7 @@ fn install_windows_tpm_locator(
 
 #[cfg(target_os = "windows")]
 fn run() -> Result<(), String> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
 
     let mut arguments = std::env::args().skip(1);
     let Some(command) = arguments.next() else {
@@ -136,7 +136,7 @@ fn run() -> Result<(), String> {
                 return Err("enroll-windows does not accept arguments".to_string());
             }
             let enrollment = windows_tpm_enrollment::enroll()?;
-            let public_key = enrollment.public_key.to_encoded_point(false);
+            let public_key = enrollment.public_key.to_sec1_point(false);
             println!("device_id={}", hex::encode(enrollment.device_id));
             println!("key_name={}", hex::encode(enrollment.key_name.as_bytes()));
             println!("public_key_sec1={}", hex::encode(public_key.as_bytes()));
