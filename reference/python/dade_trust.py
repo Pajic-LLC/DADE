@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from hashlib import sha256
+
+import cbor2
 
 from dade_identity import (
     IdentityChainResult,
@@ -22,6 +25,7 @@ class OwnerTrustState:
     sequence: int
     issued_at: int
     revoked_controllers: dict[bytes, int]
+    payload_digest: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,7 @@ class IssuerTrustState:
     sequence: int
     issued_at: int
     rejected_signing_keys: dict[bytes, int]
+    payload_digest: bytes = b""
 
 
 def _expect(condition: bool, message: str) -> None:
@@ -38,7 +43,7 @@ def _expect(condition: bool, message: str) -> None:
 
 
 def _is_uint(value: object) -> bool:
-    return type(value) is int and value >= 0
+    return type(value) is int and 0 <= value <= 0xffffffffffffffff
 
 
 def _bstr(value: object, name: str, size: int) -> bytes:
@@ -55,16 +60,28 @@ def _sequence(value: object, minimum_sequence: int | None) -> int:
     return sequence
 
 
+def _snapshot_digest(payload: Mapping, sequence: int, minimum_sequence: int | None,
+                     minimum_digest: bytes | None) -> bytes:
+    digest = sha256(cbor2.dumps(dict(payload), canonical=True)).digest()
+    if minimum_digest is not None:
+        _expect(minimum_sequence is not None, "remembered snapshot digest requires a sequence")
+        _bstr(minimum_digest, "remembered snapshot digest", 32)
+        if sequence == minimum_sequence:
+            _expect(digest == minimum_digest, "conflicting authenticated trust snapshot")
+    return digest
+
+
 def verify_owner_trust_snapshot(
     raw: bytes,
     anchor_public_key_pem: bytes,
     minimum_sequence: int | None = None,
+    minimum_digest: bytes | None = None,
 ) -> OwnerTrustState:
     anchor_public_key = load_p256_public_key(anchor_public_key_pem)
     payload = verify_signed_map(raw, anchor_public_key)
 
     _expect(set(payload.keys()) == set(range(1, 6)), "invalid owner trust snapshot fields")
-    _expect(payload[1] == 1, "unsupported owner trust snapshot version")
+    _expect(_is_uint(payload[1]) and payload[1] == 1, "unsupported owner trust snapshot version")
 
     expected_owner_id = owner_id(anchor_public_key)
     claimed_owner_id = _bstr(payload[2], "owner trust owner_id", 16)
@@ -91,6 +108,7 @@ def verify_owner_trust_snapshot(
         sequence=sequence,
         issued_at=payload[4],
         revoked_controllers=revoked,
+        payload_digest=_snapshot_digest(payload, sequence, minimum_sequence, minimum_digest),
     )
 
 
@@ -98,12 +116,13 @@ def verify_issuer_trust_snapshot(
     raw: bytes,
     root_public_key_pem: bytes,
     minimum_sequence: int | None = None,
+    minimum_digest: bytes | None = None,
 ) -> IssuerTrustState:
     root_public_key = load_p256_public_key(root_public_key_pem)
     payload = verify_signed_map(raw, root_public_key)
 
     _expect(set(payload.keys()) == set(range(1, 6)), "invalid issuer trust snapshot fields")
-    _expect(payload[1] == 1, "unsupported issuer trust snapshot version")
+    _expect(_is_uint(payload[1]) and payload[1] == 1, "unsupported issuer trust snapshot version")
 
     expected_issuer_id = issuer_id(root_public_key)
     claimed_issuer_id = _bstr(payload[2], "issuer trust issuer_id", 16)
@@ -130,6 +149,7 @@ def verify_issuer_trust_snapshot(
         sequence=sequence,
         issued_at=payload[4],
         rejected_signing_keys=rejected,
+        payload_digest=_snapshot_digest(payload, sequence, minimum_sequence, minimum_digest),
     )
 
 
