@@ -1,0 +1,60 @@
+name: Security checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '24 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Audit Python dependencies
+        run: |
+          python -m pip install --only-binary=:all: pip-audit==2.10.1
+          python -m pip_audit -r reference/python/requirements.txt --strict
+      - name: Audit native dependencies
+        if: always()
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 install cargo-audit --version 0.22.2 --locked
+          cargo +1.100.1 generate-lockfile --manifest-path native/vice-provider/Cargo.toml
+          cargo audit --file native/vice-provider/Cargo.lock
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Generate synthetic corpus
+        run: |
+          python -m pip install --only-binary=:all: -r reference/python/requirements.txt
+          python scripts/security/seed_fuzz.py
+      - name: Install fixed fuzzing tools
+        run: |
+          rustup toolchain install nightly-2026-11-25 --profile minimal
+          cargo +nightly-2026-11-25 install cargo-fuzz --version 0.13.2 --locked
+      - name: Run bounded coverage-guided ASan fuzzing
+        working-directory: native/vice-provider
+        run: cargo +nightly-2026-11-25 fuzz run wire_and_signed_deed --sanitizer address -- -runs=100000 -max_total_time=120 -max_len=65537 -timeout=5 -rss_limit_mb=2048 -print_final_stats=1
