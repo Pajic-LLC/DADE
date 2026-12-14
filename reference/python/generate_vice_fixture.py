@@ -248,7 +248,7 @@ def generate(output: Path) -> None:
     lease = sign_payload(payload,SIGNING_KEY)
     verify_lease(lease,SIGNING_KEY.public_key(),issuer=payload[2],deed=payload[3],
         owner=payload[4],device=payload[5],asset=ASSET_ID,now=1800,
-        minimum_sequence=2,last_seen_time=1700,deed_until=2500,
+        minimum_sequence=2,last_seen_time=1700,deed_issued_at=1500,deed_until=2500,
         valid_from=1000,valid_until=3000)
     lease_root = output / "lease-fixture"
     write_home(lease_root,deed_bytes=fixed_deed)

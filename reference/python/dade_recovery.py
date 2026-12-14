@@ -10,12 +10,14 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from dade_identity import owner_id
 from dade_verify import VerificationError
+from dade_wire import decode_deterministic, integer_labels
 
 RECOVERY_VERSION = 1
 RECOVERY_SECRET_BYTES = 32
 RECOVERY_NONCE_BYTES = 12
 MAX_RECOVERY_BUNDLE_BYTES = 4096
 RECOVERY_AAD_PREFIX = b"DADE1-RECOVERY\x00"
+P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
 
 
 def _expect(condition: bool, message: str) -> None:
@@ -36,14 +38,11 @@ def _aad(expected_owner_id: bytes) -> bytes:
 def create_recovery_bundle(
     anchor_private_key: ec.EllipticCurvePrivateKey,
     recovery_secret: bytes,
-    *,
-    nonce: bytes | None = None,
 ) -> bytes:
     _expect(isinstance(anchor_private_key.curve, ec.SECP256R1), "owner anchor must use P-256")
     _bstr(recovery_secret, "recovery secret", RECOVERY_SECRET_BYTES)
 
-    if nonce is None:
-        nonce = os.urandom(RECOVERY_NONCE_BYTES)
+    nonce = os.urandom(RECOVERY_NONCE_BYTES)
     _bstr(nonce, "recovery nonce", RECOVERY_NONCE_BYTES)
 
     expected_owner_id = owner_id(anchor_private_key.public_key())
@@ -77,22 +76,32 @@ def create_recovery_bundle(
     return bundle
 
 
-def restore_owner_anchor(bundle: bytes, recovery_secret: bytes) -> ec.EllipticCurvePrivateKey:
-    _expect(len(bundle) <= MAX_RECOVERY_BUNDLE_BYTES, "recovery bundle exceeds the maximum size")
+def generate_recovery_secret() -> bytes:
+    """Generate an independent high-entropy secret for a new backup."""
+    return os.urandom(RECOVERY_SECRET_BYTES)
+
+
+def restore_owner_anchor(
+    bundle: bytes, recovery_secret: bytes, *, expected_owner_id: bytes,
+) -> ec.EllipticCurvePrivateKey:
+    """Restore only the identity independently selected by the relying wallet."""
+    _expect(isinstance(bundle, bytes) and 0 < len(bundle) <= MAX_RECOVERY_BUNDLE_BYTES,
+            "invalid recovery bundle size")
     _bstr(recovery_secret, "recovery secret", RECOVERY_SECRET_BYTES)
+    _bstr(expected_owner_id, "expected owner_id", 16)
 
     try:
-        parsed = cbor2.loads(bundle)
+        parsed = decode_deterministic(bundle)
     except Exception as exc:
         raise VerificationError("invalid recovery bundle") from exc
 
-    _expect(isinstance(parsed, Mapping), "recovery bundle must be a map")
+    _expect(isinstance(parsed, Mapping) and integer_labels(parsed), "recovery bundle must be an integer-labeled map")
     _expect(set(parsed.keys()) == {1, 2, 3, 4}, "invalid recovery bundle fields")
-    _expect(parsed[1] == RECOVERY_VERSION, "unsupported recovery bundle version")
+    _expect(type(parsed[1]) is int and parsed[1] == RECOVERY_VERSION, "unsupported recovery bundle version")
 
-    expected_owner_id = _bstr(parsed[2], "recovery owner_id", 16)
+    claimed_owner_id = _bstr(parsed[2], "recovery owner_id", 16)
     nonce = _bstr(parsed[3], "recovery nonce", RECOVERY_NONCE_BYTES)
-    _expect(isinstance(parsed[4], bytes), "recovery ciphertext must be bytes")
+    _expect(isinstance(parsed[4], bytes) and len(parsed[4]) == 54, "invalid recovery ciphertext length")
 
     _expect(cbor2.dumps(dict(parsed), canonical=True) == bundle, "recovery bundle is not deterministic CBOR")
 
@@ -100,24 +109,25 @@ def restore_owner_anchor(bundle: bytes, recovery_secret: bytes) -> ec.EllipticCu
         plaintext = AESGCM(recovery_secret).decrypt(
             nonce,
             parsed[4],
-            _aad(expected_owner_id),
+            _aad(claimed_owner_id),
         )
     except InvalidTag as exc:
         raise VerificationError("recovery bundle authentication failed") from exc
 
+    _expect(claimed_owner_id == expected_owner_id, "recovery bundle belongs to a different owner")
     try:
-        private_data = cbor2.loads(plaintext)
+        private_data = decode_deterministic(plaintext)
     except Exception as exc:
         raise VerificationError("invalid recovery private data") from exc
 
-    _expect(isinstance(private_data, Mapping), "recovery private data must be a map")
+    _expect(isinstance(private_data, Mapping) and integer_labels(private_data), "recovery private data must be an integer-labeled map")
     _expect(set(private_data.keys()) == {1, 2}, "invalid recovery private data fields")
-    _expect(private_data[1] == RECOVERY_VERSION, "unsupported recovery private data version")
+    _expect(type(private_data[1]) is int and private_data[1] == RECOVERY_VERSION, "unsupported recovery private data version")
     private_value_bytes = _bstr(private_data[2], "owner anchor private value", 32)
     _expect(cbor2.dumps(dict(private_data), canonical=True) == plaintext, "recovery private data is not deterministic CBOR")
 
     private_value = int.from_bytes(private_value_bytes, "big")
-    _expect(private_value != 0, "invalid owner anchor private key")
+    _expect(0 < private_value < P256_ORDER, "invalid owner anchor private key")
 
     try:
         anchor_private_key = ec.derive_private_key(private_value, ec.SECP256R1())

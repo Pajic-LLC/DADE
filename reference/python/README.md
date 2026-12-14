@@ -80,7 +80,7 @@ No Pajic API or other network request is used by the tests.
 
 It creates an encrypted recovery bundle using AES-256-GCM and a separate random 32-byte recovery secret.
 
-A valid recovery restores the exact same owner anchor. That means the derived owner ID stays unchanged and existing deeds do not need to be reissued.
+A valid recovery restores the exact same owner anchor. The restore API now requires an independently established expected owner ID; the bundle's own metadata is not enough. New exports generate their nonce internally, and callers should generate a new high-entropy recovery secret for each export. That means the derived owner ID stays unchanged and existing deeds do not need to be reissued.
 
 The tests also prove that the recovered anchor can issue a fresh controller credential for the same owner identity.
 

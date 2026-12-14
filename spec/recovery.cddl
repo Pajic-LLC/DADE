@@ -4,7 +4,7 @@ recovery-bundle = {
   1: 1,             ; version
   2: bstr .size 16, ; owner_id
   3: bstr .size 12, ; AES-GCM nonce
-  4: bstr,          ; encrypted private data and authentication tag
+  4: bstr .size 54, ; encrypted private data and authentication tag
 }
 
 recovery-private-data = {
