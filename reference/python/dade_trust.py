@@ -153,6 +153,30 @@ def verify_issuer_trust_snapshot(
     )
 
 
+def require_owner_trust_transition(previous: OwnerTrustState, current: OwnerTrustState) -> None:
+    """Validate cumulative revocations when the preceding authenticated state is retained."""
+    _expect(current.owner_id == previous.owner_id, "owner trust domain changed")
+    _expect(current.sequence >= previous.sequence, "trust snapshot is older than remembered state")
+    if current.sequence == previous.sequence:
+        _expect(bool(previous.payload_digest) and current.payload_digest == previous.payload_digest,
+                "conflicting authenticated trust snapshot")
+    for controller, revoked_at in previous.revoked_controllers.items():
+        _expect(controller in current.revoked_controllers and current.revoked_controllers[controller] <= revoked_at,
+                "owner trust snapshot regresses a revocation")
+
+
+def require_issuer_trust_transition(previous: IssuerTrustState, current: IssuerTrustState) -> None:
+    """Validate cumulative compromise cutoffs when preceding state is retained."""
+    _expect(current.issuer_id == previous.issuer_id, "issuer trust domain changed")
+    _expect(current.sequence >= previous.sequence, "trust snapshot is older than remembered state")
+    if current.sequence == previous.sequence:
+        _expect(bool(previous.payload_digest) and current.payload_digest == previous.payload_digest,
+                "conflicting authenticated trust snapshot")
+    for key, cutoff in previous.rejected_signing_keys.items():
+        _expect(key in current.rejected_signing_keys and current.rejected_signing_keys[key] <= cutoff,
+                "issuer trust snapshot regresses a compromise cutoff")
+
+
 def require_controller_trusted(controller_id: bytes, state: OwnerTrustState | None) -> None:
     if state is None:
         return
