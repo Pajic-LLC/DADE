@@ -25,18 +25,14 @@ jobs:
         with:
           python-version: "3.12.16"
           cache: pip
-          cache-dependency-path: reference/python/requirements.txt
+          cache-dependency-path: reference/python/locks/*.txt
 
-      - name: Install dependencies
+      - name: Install locked reference and SDK dependencies
         run: |
-          python -m pip install --only-binary=:all: --ignore-installed --report core-install.json -r reference/python/requirements.txt
-
-      - name: Install serverless SDK test dependencies
-        run: |
-          python -m pip install --only-binary=:all: --report sdk-install.json 'boto3>=1.35,<2' 'moto[dynamodb]>=5.1,<6'
+          python -m pip install --require-hashes --only-binary=:all: --ignore-installed --report core-install.json -r reference/python/locks/sdk-linux-x64.txt
 
       - name: Record resolved Python packages
-        run: python scripts/security/build_evidence.py --reports core-install.json sdk-install.json
+        run: python scripts/security/build_evidence.py --reports core-install.json
 
       - name: Validate CloudShell setup syntax
         run: |
@@ -76,11 +72,11 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: reference/python/requirements.txt
+          cache-dependency-path: reference/python/locks/*.txt
 
       - name: Install Python fixture dependencies
         run: |
-          python -m pip install --only-binary=:all: --ignore-installed --report core-install.json -r reference/python/requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: --ignore-installed --report core-install.json -r reference/python/locks/${{ matrix.target }}.txt
 
       - name: Record resolved Python packages
         run: python scripts/security/build_evidence.py --reports core-install.json
@@ -94,13 +90,6 @@ jobs:
           rustup override set 1.100.1
           rustc --version
           cargo --version
-
-      - name: Resolve native dependencies
-        run: cargo generate-lockfile --manifest-path native/vice-provider/Cargo.toml
-
-      - name: Record resolved lockfile
-        if: matrix.os == 'macos-15'
-        run: python -c "from pathlib import Path; print('DADE-CARGO-LOCK-BEGIN'); print(Path('native/vice-provider/Cargo.lock').read_text()); print('DADE-CARGO-LOCK-END')"
 
       - name: Test native provider
         run: cargo test --locked --manifest-path native/vice-provider/Cargo.toml
