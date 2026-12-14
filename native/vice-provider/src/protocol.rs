@@ -604,6 +604,7 @@ pub fn verify_signing_credential(
 
 #[derive(Debug, Clone)]
 pub struct OwnerTrustState {
+    pub payload_digest: [u8; 32],
     pub owner_id: [u8; 16],
     pub sequence: u64,
     pub revoked_controllers: HashMap<[u8; 16], u64>,
@@ -645,6 +646,7 @@ pub fn verify_owner_trust_snapshot(
         }
     }
     Ok(OwnerTrustState {
+        payload_digest: Sha256::digest(encode_canonical(&payload)?).into(),
         owner_id: claimed_owner,
         sequence,
         revoked_controllers: revoked,
@@ -653,6 +655,7 @@ pub fn verify_owner_trust_snapshot(
 
 #[derive(Debug, Clone)]
 pub struct IssuerTrustState {
+    pub payload_digest: [u8; 32],
     pub issuer_id: [u8; 16],
     pub sequence: u64,
     pub rejected_signing_keys: HashMap<[u8; 8], u64>,
@@ -694,6 +697,7 @@ pub fn verify_issuer_trust_snapshot(
         }
     }
     Ok(IssuerTrustState {
+        payload_digest: Sha256::digest(encode_canonical(&payload)?).into(),
         issuer_id: claimed_issuer,
         sequence,
         rejected_signing_keys: rejected,
