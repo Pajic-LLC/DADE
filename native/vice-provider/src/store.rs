@@ -149,7 +149,6 @@ pub fn read_sequence(path: &Path) -> Result<Option<u64>, String> {
 }
 
 pub fn remember_sequence(path: &Path, sequence: u64) -> Result<(), String> {
-    use rand_core::{OsRng, RngCore};
     let parent=path.parent().ok_or_else(|| format!("{} has no parent directory",path.display()))?;
     fs::create_dir_all(parent).map_err(|e|format!("could not create {}: {e}",parent.display()))?;
     // A distinct lock for each sequence, shared across threads and processes.
@@ -159,20 +158,7 @@ pub fn remember_sequence(path: &Path, sequence: u64) -> Result<(), String> {
         .map_err(|e|format!("could not open sequence lock: {e}"))?;
     lock.lock().map_err(|e|format!("could not lock sequence: {e}"))?;
     if read_sequence(path)?.is_some_and(|current|current>=sequence){return Ok(());}
-    let mut nonce=[0u8;16];OsRng.fill_bytes(&mut nonce);
-    let temporary=parent.join(format!(".seq-{}.tmp",hex::encode(nonce)));
-    let result=(||{
-        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
-            .map_err(|e|format!("could not create {}: {e}",temporary.display()))?;
-        writeln!(file,"{sequence}").and_then(|_|file.sync_all()).map_err(|e|format!("could not sync sequence: {e}"))?;
-        drop(file);
-        fs::rename(&temporary,path).map_err(|e|format!("could not install {}: {e}",path.display()))?;
-        #[cfg(unix)]
-        fs::File::open(parent).and_then(|d|d.sync_all()).map_err(|e|format!("could not sync sequence directory: {e}"))?;
-        Ok(())
-    })();
-    if result.is_err(){let _=fs::remove_file(&temporary);}
-    result
+    atomic_write(path, format!("{sequence}\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -204,30 +190,12 @@ pub fn read_snapshot_archive(sequence_path: &Path, digest: &[u8; 32]) -> Result<
 /// Install an authenticated snapshot before the protected high-water mark is advanced.
 /// The caller serializes updates and verifies the payload digest when reading it.
 pub fn remember_snapshot(sequence_path: &Path, digest: &[u8; 32], raw: &[u8]) -> Result<(), String> {
-    use rand_core::{OsRng, RngCore};
     if raw.is_empty() || raw.len() > 65536 {
         return Err("invalid snapshot archive size".into());
     }
     let path = snapshot_archive_path(sequence_path, digest);
     if read_bytes(&path, 65536).is_ok_and(|old| old == raw) { return Ok(()); }
-    let parent = path.parent().ok_or("invalid snapshot archive path")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let mut nonce = [0u8; 16];
-    OsRng.fill_bytes(&mut nonce);
-    let temporary = parent.join(format!(".{}.tmp", hex::encode(nonce)));
-    let result = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true)
-            .open(&temporary).map_err(|e| e.to_string())?;
-        file.write_all(raw).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        fs::File::open(parent).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&temporary); }
-    result
+    atomic_write(&path, raw)
 }
 
 #[cfg(test)]
@@ -250,5 +218,127 @@ mod snapshot_archive_tests {
         assert_eq!(read_snapshot_archive(&path, &digest).unwrap(), b"replacement");
         assert!(remember_snapshot(&path, &digest, &vec![0;65537]).is_err());
         fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PublicationStage {
+    Created,
+    Written,
+    FileSynced,
+    Renamed,
+    DirectorySynced,
+}
+
+/// One publication primitive for sequence, archive and desktop credential files.
+/// A normal return means the file has been flushed and atomically replaced.
+/// Unix directory synchronization is performed where supported. Neither this nor
+/// an OS credential-store write alone proves durability after hardware power loss.
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
+    atomic_write_with_stage(path, data, |_| {})
+}
+
+fn atomic_write_with_stage(
+    path: &Path, data: &[u8], mut stage: impl FnMut(PublicationStage),
+) -> Result<(), String> {
+    use rand_core::{OsRng, RngCore};
+    let parent = path.parent().ok_or("missing publication parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut nonce = [0u8; 16];
+    OsRng.fill_bytes(&mut nonce);
+    let temporary = parent.join(format!(".dade-{}.tmp", hex::encode(nonce)));
+    let result = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true)
+            .open(&temporary).map_err(|e| e.to_string())?;
+        stage(PublicationStage::Created);
+        file.write_all(data).map_err(|e| e.to_string())?;
+        stage(PublicationStage::Written);
+        file.sync_all().map_err(|e| e.to_string())?;
+        stage(PublicationStage::FileSynced);
+        drop(file);
+        fs::rename(&temporary, path).map_err(|e| e.to_string())?;
+        stage(PublicationStage::Renamed);
+        #[cfg(unix)]
+        {
+            fs::File::open(parent).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+            stage(PublicationStage::DirectorySynced);
+        }
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use rand_core::{OsRng, RngCore};
+    use std::process::{Command, Stdio};
+
+    fn home() -> PathBuf {
+        let mut nonce = [0u8; 16];
+        OsRng.fill_bytes(&mut nonce);
+        std::env::temp_dir().join(format!("dade-publication-{}", hex::encode(nonce)))
+    }
+
+    #[test]
+    fn process_death_worker() {
+        let Some(path) = std::env::var_os("DADE_SYNTHETIC_PUBLICATION_PATH") else { return; };
+        let path = PathBuf::from(path);
+        let target = std::env::var("DADE_SYNTHETIC_PUBLICATION_STAGE").unwrap();
+        if let Some(sequence) = target.strip_prefix("sequence:") {
+            remember_sequence(&path, sequence.parse().unwrap()).unwrap();
+            return;
+        }
+        atomic_write_with_stage(&path, b"42\n", |stage| {
+            if format!("{stage:?}") == target {
+                // Bypass Rust cleanup to model abrupt process termination.
+                std::process::exit(77);
+            }
+        }).unwrap();
+        panic!("requested crash stage was not reached");
+    }
+
+    fn worker(path: &Path, stage: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "store::publication_tests::process_death_worker", "--nocapture"])
+            .env("DADE_SYNTHETIC_PUBLICATION_PATH", path)
+            .env("DADE_SYNTHETIC_PUBLICATION_STAGE", stage)
+            .stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    }
+
+    #[test]
+    fn interrupted_publication_preserves_complete_old_or_new_value() {
+        let root = home();
+        let path = root.join("issuer.seq");
+        for (stage, expected) in [("Created", 7), ("Written", 7), ("FileSynced", 7), ("Renamed", 42)] {
+            atomic_write(&path, b"7\n").unwrap();
+            let result = worker(&path, stage).status().unwrap();
+            assert_eq!(result.code(), Some(77), "worker did not reach {stage}");
+            assert_eq!(read_sequence(&path).unwrap(), Some(expected), "stage {stage}");
+            remember_sequence(&path, 50).unwrap();
+            assert_eq!(read_sequence(&path).unwrap(), Some(50));
+        }
+        #[cfg(unix)]
+        {
+            atomic_write(&path, b"7\n").unwrap();
+            assert_eq!(worker(&path, "DirectorySynced").status().unwrap().code(), Some(77));
+            assert_eq!(read_sequence(&path).unwrap(), Some(42));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn independent_processes_preserve_sequence_high_water() {
+        let root = home();
+        let path = root.join("owner.seq");
+        let mut children = Vec::new();
+        for n in (1..=12).rev() {
+            children.push(worker(&path, &format!("sequence:{n}")).spawn().unwrap());
+        }
+        for mut child in children { assert!(child.wait().unwrap().success()); }
+        assert_eq!(read_sequence(&path).unwrap(), Some(12));
+        fs::remove_dir_all(root).unwrap();
     }
 }

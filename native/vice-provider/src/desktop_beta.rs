@@ -1,7 +1,7 @@
 //! First-party temporary activation bridge. No networking or private key export.
-use std::{fs,io::Write,path::Path};
+use std::{fs,path::Path};
 use ciborium::value::Value;
-use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding},elliptic_curve::sec1::ToEncodedPoint};
+use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding}};
 use rand_core::{OsRng,RngCore};
 use serde_json::{Value as Json,json};
 use crate::{device_signer,protocol,store,protected_state,verify_temporary_retail,verify_retail,TemporaryPolicy,DecisionCode};
@@ -31,19 +31,7 @@ fn signed(signer:&dyn device_signer::DeviceSigner,payload:Value)->Result<Vec<u8>
     let sig=signer.sign(&message)?;
     cbor(Value::Tag(18,Box::new(Value::Array(vec![b(&h),map(vec![]),b(&p),b(&sig)]))))
 }
-fn atomic(path:&Path,data:&[u8])->Result<(),String>{
-    let parent=path.parent().ok_or("missing parent")?;
-    fs::create_dir_all(parent).map_err(|e|e.to_string())?;
-    let temp=parent.join(format!(".dade-{}.tmp",hex::encode(random::<16>())));
-    let result=(||{
-        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e|e.to_string())?;
-        file.write_all(data).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
-        drop(file);
-        fs::rename(&temp,path).map_err(|e|e.to_string())
-    })();
-    if result.is_err(){let _=fs::remove_file(temp);}
-    result
-}
+fn atomic(path:&Path,data:&[u8])->Result<(),String>{store::atomic_write(path,data)}
 fn hexfile(path:&Path,data:&[u8])->Result<(),String>{atomic(path,hex::encode(data).as_bytes())}
 
 #[cfg(target_os="macos")]
@@ -201,7 +189,7 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
             let _lock=protected_state::lock(home)?;
             let id=owned_device(home)?;
             let signer=load(home,&id)?;
-            Ok(json!({"device_id":hex::encode(id),"public_key_sec1":hex::encode(signer.public_key().to_encoded_point(false).as_bytes()),"platform":platform()}))
+            Ok(json!({"device_id":hex::encode(id),"public_key_sec1":hex::encode(signer.public_key().to_sec1_point(false).as_bytes()),"platform":platform()}))
         }
         "import-owned"=>import_owned(home,pin,asset_id,input),
         "prepare"=>{
