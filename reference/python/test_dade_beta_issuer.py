@@ -35,7 +35,7 @@ class BetaIssuerTests(unittest.TestCase):
         deed=verify_deed(activation.deed,pem(SIGNING_KEY))
         args=dict(issuer=deed.issuer_id,deed=deed.deed_id,owner=deed.owner_id,
             device=device_id(DEVICE.public_key()),asset=ASSET_ID,now=self.clock,
-            deed_until=2500,valid_from=1000,valid_until=3000)
+            deed_issued_at=deed.issued_at,deed_until=2500,valid_from=1000,valid_until=3000)
         args.update(overrides)
         return verify_lease(activation.lease,SIGNING_KEY.public_key(),**args)
 
@@ -64,7 +64,9 @@ class BetaIssuerTests(unittest.TestCase):
         with self.assertRaises(VerificationError):
             self.activate(nonce,self.code,"macos")
         first=self.activate(nonce,self.code)
-        for kwargs in ({"now":2500},{"last_seen_time":1701},{"device":b"x"*16},{"asset":"wrong"}):
+        for kwargs in ({"now":2500},{"last_seen_time":1701},{"device":b"x"*16},{"asset":"wrong"},
+                       {"deed_issued_at":1701},{"minimum_sequence":True},{"now":True},
+                       {"owner":b"x"},{"valid_until":1699}):
             with self.subTest(kwargs=kwargs),self.assertRaises(VerificationError):
                 self.verify(first,**kwargs)
         self.issuer.revoke_device(self.grant,device_id(DEVICE.public_key()))
