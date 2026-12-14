@@ -28,7 +28,7 @@ jobs:
           cache-dependency-path: reference/python/requirements.txt
 
       - name: Install dependencies
-        run: python -m pip install --only-binary=:all: --report core-install.json -r reference/python/requirements.txt
+        run: python -m pip install --only-binary=:all: --ignore-installed --report core-install.json -r reference/python/requirements.txt
 
       - name: Install serverless SDK test dependencies
         run: python -m pip install --only-binary=:all: --report sdk-install.json 'boto3>=1.35,<2' 'moto[dynamodb]>=5.1,<6'
