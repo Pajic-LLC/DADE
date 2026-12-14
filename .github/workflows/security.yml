@@ -37,6 +37,50 @@ jobs:
           cargo +1.100.1 install cargo-audit --version 0.22.2 --locked
           cargo +1.100.1 generate-lockfile --manifest-path native/vice-provider/Cargo.toml
           cargo audit --file native/vice-provider/Cargo.lock
+  lock-candidates:
+    name: Resolve lock candidates (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            python: '3.12.16'
+          - name: macos-arm64
+            os: macos-15
+            python: '3.12.10'
+          - name: windows-x64
+            os: windows-2025
+            python: '3.12.10'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Resolve complete wheel dependency graph
+        run: python -m pip install --dry-run --ignore-installed --only-binary=:all: --report core-install.json -r reference/python/requirements.txt
+      - name: Resolve SDK test dependency graph
+        if: matrix.name == 'linux-x64'
+        run: python -m pip install --dry-run --ignore-installed --only-binary=:all: --report sdk-install.json -r reference/python/requirements.txt 'boto3>=1.35,<2' 'moto[dynamodb]>=5.1,<6'
+      - name: Emit and verify hash-locked wheel candidate
+        run: |
+          python scripts/security/build_evidence.py --reports core-install.json --lock-output core-candidate.txt
+          python -m pip install --require-hashes --ignore-installed --only-binary=:all: -r core-candidate.txt
+      - name: Emit and verify SDK hash-locked candidate
+        if: matrix.name == 'linux-x64'
+        run: |
+          python scripts/security/build_evidence.py --reports sdk-install.json --lock-output sdk-candidate.txt
+          python -m pip install --require-hashes --ignore-installed --only-binary=:all: -r sdk-candidate.txt
+      - name: Resolve and emit native lock candidate
+        if: matrix.name == 'linux-x64'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 generate-lockfile --manifest-path native/vice-provider/Cargo.toml
+          python -c "from pathlib import Path; print('DADE-CARGO-LOCK-BEGIN'); print(Path('native/vice-provider/Cargo.lock').read_text()); print('DADE-CARGO-LOCK-END')"
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 20
