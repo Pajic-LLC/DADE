@@ -1,7 +1,7 @@
 //! First-party temporary activation bridge. No networking or private key export.
 use std::{fs,path::Path};
 use ciborium::value::Value;
-use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding}};
+use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding},elliptic_curve::sec1::ToSec1Point};
 use rand_core::{OsRng,RngCore};
 use serde_json::{Value as Json,json};
 use crate::{device_signer,protocol,store,protected_state,verify_temporary_retail,verify_retail,TemporaryPolicy,DecisionCode};
