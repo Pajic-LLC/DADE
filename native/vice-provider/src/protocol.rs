@@ -522,6 +522,7 @@ fn verify_rights(value: &Value) -> Result<Rights> {
 pub const MAX_LEASE_SECONDS: u64 = 14 * 86400;
 
 pub struct TemporaryLease {
+    pub payload_digest: [u8; 32],
     pub sequence: u64,
     pub issued_at: u64,
     pub expires_at: u64,
@@ -556,7 +557,7 @@ pub fn verify_temporary_lease(raw: &[u8], credential: &SigningCredential, deed: 
         || expires_at > credential.valid_until || expires_at.saturating_sub(issued_at) > MAX_LEASE_SECONDS {
         return Err(error("temporary lease expired or outside its validity window"));
     }
-    Ok(TemporaryLease { sequence, issued_at, expires_at })
+    Ok(TemporaryLease { sequence, issued_at, expires_at, payload_digest: Sha256::digest(encode_canonical(&payload)?).into() })
 }
 
 pub fn verify_deed(raw: &[u8], signing_public_key: &PublicKey) -> Result<Deed> {
@@ -1027,5 +1028,26 @@ mod strict_wire_tests {
         let raw = [0xd2, 0x84, 0x40, 0xa0, 0x40, 0x40];
         assert!(decode_value(&raw, "signed CBOR").is_ok());
         assert!(decode_value(&raw, "test payload").is_err());
+    }
+}
+
+#[cfg(test)]
+mod differential_mutation_tests {
+    use super::*;
+    #[test]
+    fn python_and_rust_agree_on_wire_mutations() {
+        let root = std::path::PathBuf::from(std::env::var_os("DADE_FIXTURE_ROOT").expect("fixture root"));
+        let data = std::fs::read_to_string(root.join("wire-mutations.tsv")).unwrap();
+        let mut count = 0;
+        for line in data.lines() {
+            let mut fields = line.split('\t');
+            let wrapper = fields.next().unwrap() == "1";
+            let expected = fields.next().unwrap() == "1";
+            let raw = hex::decode(fields.next().unwrap()).unwrap();
+            let actual = decode_value(&raw, if wrapper { "signed CBOR" } else { "test payload" }).is_ok();
+            assert_eq!(actual, expected, "wire corpus case {count} ({line})");
+            count += 1;
+        }
+        assert_eq!(count, 16384);
     }
 }

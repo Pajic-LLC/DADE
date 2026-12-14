@@ -106,4 +106,4 @@ Examples:
 
 DADE should not call itself secure because Pajic says so.
 
-Before a production release, the important protocol and implementation pieces should receive independent security review.
+Before a production release, the important protocol and implementation pieces must receive independent security review. See [security conformance and release gates](security-conformance.md) for the required evidence; green CI alone is not sufficient.

@@ -25,6 +25,8 @@ DADE 1 is a working draft. The core ownership verification path now exists in bo
 - [Trust update schema](trust-updates.cddl)
 - [Application verification](application-verification.md)
 - [Temporary access verification boundary](temporary-access.md)
+- [Historical issuance evidence (experimental)](historical-issuance-evidence.md)
+- [Security conformance and release gates](../docs/security-conformance.md)
 
 The logical deed model and signed wire format have a working reference verifier.
 

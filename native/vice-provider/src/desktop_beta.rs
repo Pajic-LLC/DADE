@@ -231,8 +231,9 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
                     ||deed.issued_at<signing.valid_from||deed.issued_at>signing.valid_until{return Err("deed binding mismatch".into());}
                 let lease_signing=protocol::verify_signing_credential(&lease_credential_raw,&public,pin).map_err(|e|e.to_string())?;
                 let lease_key=format!("lease/{}/{}/{}",hex::encode(pin),hex::encode(deed.deed_id),hex::encode(device));
-                let mark=protected_state::read(&lease_key)?.unwrap_or(protected_state::Mark{sequence:0,time:0});
-                protocol::verify_temporary_lease(&lease_raw,&lease_signing,&deed,device,now,mark.sequence,mark.time).map_err(|e|e.to_string())?;
+                let mark=protected_state::read_lease(&lease_key)?.unwrap_or(protected_state::LeaseMark{sequence:0,time:0,digest:None});
+                let lease=protocol::verify_temporary_lease(&lease_raw,&lease_signing,&deed,device,now,mark.sequence,mark.time).map_err(|e|e.to_string())?;
+                if !mark.permits(lease.sequence,now,lease.payload_digest) { return Err("conflicting or older authenticated lease".into()); }
                 let asset=store::asset_root(home,asset_id);
                 atomic(&store::issuer_root(home,&pin).join("root.pem"),&root)?;
                 hexfile(&asset.join("issuer-id.hex"),&pin)?;
