@@ -1,12 +1,14 @@
 import unittest
+import hashlib
+import cbor2
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from dade_pairing import make_request, approve, accept, encode_qr, decode_qr, PendingPairings
-from dade_identity import owner_id, verify_device_authorization
+from dade_pairing import make_request, approve, accept, encode_qr, decode_qr, PendingPairings, read_request, RESPONSE
+from dade_identity import owner_id, verify_device_authorization, verify_signed_map
 from dade_verify import VerificationError
-from test_dade_app import DEVICE, OWNER_ANCHOR, CONTROLLER, controller_credential
+from test_dade_app import DEVICE, OWNER_ANCHOR, CONTROLLER, controller_credential, sign_payload
 
 def signer(key):
     def sign(message):
@@ -22,6 +24,20 @@ class OfflinePairingTests(unittest.TestCase):
 
     def approve(self,auth=True):
         return approve(self.raw,self.anchor,self.credential,signer(CONTROLLER),1701,authenticated=auth)
+
+    def test_malformed_requests_fail_before_key_extraction(self):
+        for raw in (self.raw+b"\x00", b"\x81"*20+b"\x00", b"", b"\xd2\x84\x40\xa0\x40\x40"):
+            with self.subTest(raw=raw), self.assertRaises(VerificationError):
+                read_request(raw,1701)
+
+    def test_expired_authorization_is_not_installed(self):
+        response=verify_signed_map(self.approve(),CONTROLLER.public_key())
+        authorization=dict(verify_signed_map(response[3],CONTROLLER.public_key()))
+        authorization[9]=1701
+        modified=sign_payload({1:RESPONSE,2:hashlib.sha256(self.raw).digest(),
+            3:sign_payload(authorization,CONTROLLER),4:1701},CONTROLLER)
+        with self.assertRaisesRegex(VerificationError,"outside validity window"):
+            accept(self.raw,modified,self.anchor,self.credential,1702)
 
     def test_round_trip(self):
         request=decode_qr(encode_qr(self.raw,"request"),"request")
