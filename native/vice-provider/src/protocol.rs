@@ -1051,3 +1051,21 @@ mod differential_mutation_tests {
         assert_eq!(count, 16384);
     }
 }
+
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_wire_and_deed(data: &[u8]) {
+    use std::sync::OnceLock;
+    static KEY: OnceLock<PublicKey> = OnceLock::new();
+    static ROOT: OnceLock<PublicKey> = OnceLock::new();
+    // Synthetic test key only, independent of any deployment.
+    let key = KEY.get_or_init(|| SecretKey::from_slice(&[0x22; 32]).unwrap().public_key());
+    let root = ROOT.get_or_init(|| SecretKey::from_slice(&[0x11; 32]).unwrap().public_key());
+    for label in ["signed CBOR", "fuzz payload"] {
+        if let Ok(value) = decode_value(data, label) {
+            assert_eq!(encode_canonical(&value).unwrap(), data);
+        }
+    }
+    let _ = verify_signed_map(data, key);
+    let _ = verify_deed(data, key);
+    let _ = verify_signing_credential(data, root, issuer_id(root).unwrap());
+}

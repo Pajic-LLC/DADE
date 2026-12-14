@@ -1,0 +1,22 @@
+[package]
+name = "dade-provider-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+dade-vice-provider = { path = "..", features = ["fuzzing"] }
+
+[[bin]]
+name = "wire_and_signed_deed"
+path = "fuzz_targets/wire_and_signed_deed.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

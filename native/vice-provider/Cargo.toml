@@ -9,6 +9,9 @@ publish = false
 name = "dade_provider"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+fuzzing = []
+
 [dependencies]
 ciborium = "0.2.2"
 hex = "0.4.3"
