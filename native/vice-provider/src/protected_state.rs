@@ -49,6 +49,59 @@ pub fn advance(key: &str, mark: Mark) -> Result<(),String> {
     platform_write(key, &next.encode())
 }
 
+/// A snapshot high-water mark binds a sequence to the authenticated payload,
+/// not its ECDSA signature (a valid payload may be signed more than once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotMark {
+    pub sequence: u64,
+    pub digest: Option<[u8; 32]>,
+}
+
+impl SnapshotMark {
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != 16 && bytes.len() != 48 {
+            return Err("invalid protected snapshot state length".into());
+        }
+        let mark = Mark::decode(&bytes[..16])?;
+        if mark.time != 0 {
+            return Err("invalid protected snapshot state domain".into());
+        }
+        let digest = if bytes.len() == 48 {
+            Some(bytes[16..48].try_into().unwrap())
+        } else {
+            None // Legacy sequence-only state, upgraded on next valid snapshot.
+        };
+        Ok(Self { sequence: mark.sequence, digest })
+    }
+
+    fn encode(sequence: u64, digest: [u8; 32]) -> [u8; 48] {
+        let mut bytes = [0u8; 48];
+        bytes[..16].copy_from_slice(&Mark { sequence, time: 0 }.encode());
+        bytes[16..].copy_from_slice(&digest);
+        bytes
+    }
+
+    fn permits(self, sequence: u64, digest: [u8; 32]) -> bool {
+        sequence > self.sequence ||
+            (sequence == self.sequence && self.digest.is_none_or(|old| old == digest))
+    }
+}
+
+pub fn read_snapshot(key: &str) -> Result<Option<SnapshotMark>, String> {
+    platform_read(key)?.map(|raw| SnapshotMark::decode(&raw)).transpose()
+}
+
+/// Caller must hold the canonical retail-state lock. A false result is a
+/// rollback or equivocation; neither may overwrite the accepted state.
+pub fn advance_snapshot(key: &str, sequence: u64, digest: [u8; 32]) -> Result<bool, String> {
+    if let Some(old) = read_snapshot(key)? {
+        if !old.permits(sequence, digest) { return Ok(false); }
+        if old.sequence == sequence && old.digest == Some(digest) { return Ok(true); }
+    }
+    platform_write(key, &SnapshotMark::encode(sequence, digest))?;
+    Ok(true)
+}
+
 #[cfg(target_os = "macos")]
 fn platform_read(key: &str) -> Result<Option<Vec<u8>>,String> {
     use security_framework::passwords::get_generic_password;
@@ -83,10 +136,10 @@ fn platform_read(key: &str) -> Result<Option<Vec<u8>>,String> {
         }
         if raw.is_null() { return Err("empty credential result".into()); }
         let credential = &*raw;
-        let result = if credential.CredentialBlobSize != 16 || credential.CredentialBlob.is_null() {
+        let result = if !matches!(credential.CredentialBlobSize, 16 | 48) || credential.CredentialBlob.is_null() {
             Err("invalid protected state blob".into())
         } else {
-            Ok(Some(std::slice::from_raw_parts(credential.CredentialBlob,16).to_vec()))
+            Ok(Some(std::slice::from_raw_parts(credential.CredentialBlob, credential.CredentialBlobSize as usize).to_vec()))
         };
         CredFree(raw.cast());
         result
@@ -129,5 +182,20 @@ mod tests {
         assert_eq!(Mark::decode(&mark.encode()).unwrap(),mark);
         assert!(Mark::decode(&[0;15]).is_err());
         assert_eq!(mark.combine(Mark {sequence:7,time:30}),Mark {sequence:8,time:30});
+    }
+    #[test]
+    fn snapshot_continuity_and_legacy_migration() {
+        let digest = [1u8; 32];
+        let old = SnapshotMark::decode(&SnapshotMark::encode(8, digest)).unwrap();
+        assert_eq!(old, SnapshotMark { sequence: 8, digest: Some(digest) });
+        assert!(old.permits(8, digest));
+        assert!(!old.permits(8, [2; 32]));
+        assert!(!old.permits(7, digest));
+        assert!(old.permits(9, [2; 32]));
+        let legacy = SnapshotMark::decode(&Mark { sequence: 8, time: 0 }.encode()).unwrap();
+        assert!(legacy.permits(8, digest));
+        assert!(!legacy.permits(7, digest));
+        assert!(SnapshotMark::decode(&[0; 47]).is_err());
+        assert!(SnapshotMark::decode(&Mark { sequence: 8, time: 1 }.encode()).is_err());
     }
 }

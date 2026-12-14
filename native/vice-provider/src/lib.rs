@@ -305,13 +305,13 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
-    let remembered = if require_hardware {
-        match protected_state::read(&issuer_state_key) {
-            Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
-            Ok(None) => remembered,
+    let protected_mark = if require_hardware {
+        match protected_state::read_snapshot(&issuer_state_key) {
+            Ok(mark) => mark,
             Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
         }
-    } else { remembered };
+    } else { None };
+    let remembered = protected_mark.map(|mark| remembered.unwrap_or(0).max(mark.sequence)).or(remembered);
     if remembered.is_some() && issuer_snapshot.is_none() {
         return Decision::deny(DecisionCode::TrustStateRollback, "remembered issuer trust snapshot is missing");
     }
@@ -327,8 +327,33 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
             }
         };
         if require_hardware {
-            if let Err(error) = protected_state::advance(&issuer_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
-                return Decision::deny(DecisionCode::ProviderError,error);
+            if let Some(mark) = protected_mark {
+                if let Some(digest) = mark.digest {
+                    if state.sequence == mark.sequence && state.payload_digest != digest {
+                        return Decision::deny(DecisionCode::TrustStateRollback, "conflicting authenticated trust snapshot");
+                    }
+                    if state.sequence > mark.sequence {
+                        let prior_raw = match store::read_snapshot_archive(&sequence_path, &digest) {
+                            Ok(raw) => raw,
+                            Err(_) => return Decision::deny(DecisionCode::TrustStateRollback, "previous authenticated trust snapshot is unavailable"),
+                        };
+                        let prior = match verify_issuer_trust_snapshot(&prior_raw, &root_public_key, Some(mark.sequence)) {
+                            Ok(prior) if prior.sequence == mark.sequence && prior.payload_digest == digest => prior,
+                            _ => return Decision::deny(DecisionCode::TrustStateRollback, "previous trust snapshot does not match protected state"),
+                        };
+                        if let Err(error) = protocol::require_issuer_trust_transition(&prior, &state) {
+                            return Decision::deny(DecisionCode::TrustStateRollback, error.0);
+                        }
+                    }
+                }
+            }
+            if let Err(error) = store::remember_snapshot(&sequence_path, &state.payload_digest, &snapshot_raw) {
+                return Decision::deny(DecisionCode::ProviderError, error);
+            }
+            match protected_state::advance_snapshot(&issuer_state_key, state.sequence, state.payload_digest) {
+                Ok(true) => {},
+                Ok(false) => return Decision::deny(DecisionCode::TrustStateRollback, "conflicting or older authenticated trust snapshot"),
+                Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
             }
         }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
@@ -438,13 +463,13 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Ok(value) => value,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
-    let remembered = if require_hardware {
-        match protected_state::read(&owner_state_key) {
-            Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
-            Ok(None) => remembered,
+    let protected_mark = if require_hardware {
+        match protected_state::read_snapshot(&owner_state_key) {
+            Ok(mark) => mark,
             Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
         }
-    } else { remembered };
+    } else { None };
+    let remembered = protected_mark.map(|mark| remembered.unwrap_or(0).max(mark.sequence)).or(remembered);
     if remembered.is_some() && owner_snapshot.is_none() {
         return Decision::deny(DecisionCode::TrustStateRollback, "remembered owner trust snapshot is missing");
     }
@@ -457,8 +482,33 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
             Err(error) => return Decision::deny(DecisionCode::OwnerProofFailed, error.0),
         };
         if require_hardware {
-            if let Err(error) = protected_state::advance(&owner_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
-                return Decision::deny(DecisionCode::ProviderError,error);
+            if let Some(mark) = protected_mark {
+                if let Some(digest) = mark.digest {
+                    if state.sequence == mark.sequence && state.payload_digest != digest {
+                        return Decision::deny(DecisionCode::TrustStateRollback, "conflicting authenticated trust snapshot");
+                    }
+                    if state.sequence > mark.sequence {
+                        let prior_raw = match store::read_snapshot_archive(&sequence_path, &digest) {
+                            Ok(raw) => raw,
+                            Err(_) => return Decision::deny(DecisionCode::TrustStateRollback, "previous authenticated trust snapshot is unavailable"),
+                        };
+                        let prior = match verify_owner_trust_snapshot(&prior_raw, &anchor_public_key, Some(mark.sequence)) {
+                            Ok(prior) if prior.sequence == mark.sequence && prior.payload_digest == digest => prior,
+                            _ => return Decision::deny(DecisionCode::TrustStateRollback, "previous trust snapshot does not match protected state"),
+                        };
+                        if let Err(error) = protocol::require_owner_trust_transition(&prior, &state) {
+                            return Decision::deny(DecisionCode::TrustStateRollback, error.0);
+                        }
+                    }
+                }
+            }
+            if let Err(error) = store::remember_snapshot(&sequence_path, &state.payload_digest, &snapshot_raw) {
+                return Decision::deny(DecisionCode::ProviderError, error);
+            }
+            match protected_state::advance_snapshot(&owner_state_key, state.sequence, state.payload_digest) {
+                Ok(true) => {},
+                Ok(false) => return Decision::deny(DecisionCode::TrustStateRollback, "conflicting or older authenticated trust snapshot"),
+                Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
             }
         }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {

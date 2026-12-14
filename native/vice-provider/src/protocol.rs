@@ -665,6 +665,7 @@ pub fn verify_signing_credential(
 
 #[derive(Debug, Clone)]
 pub struct OwnerTrustState {
+    pub payload_digest: [u8; 32],
     pub owner_id: [u8; 16],
     pub sequence: u64,
     pub revoked_controllers: HashMap<[u8; 16], u64>,
@@ -706,6 +707,7 @@ pub fn verify_owner_trust_snapshot(
         }
     }
     Ok(OwnerTrustState {
+        payload_digest: Sha256::digest(encode_canonical(&payload)?).into(),
         owner_id: claimed_owner,
         sequence,
         revoked_controllers: revoked,
@@ -714,6 +716,7 @@ pub fn verify_owner_trust_snapshot(
 
 #[derive(Debug, Clone)]
 pub struct IssuerTrustState {
+    pub payload_digest: [u8; 32],
     pub issuer_id: [u8; 16],
     pub sequence: u64,
     pub rejected_signing_keys: HashMap<[u8; 8], u64>,
@@ -755,10 +758,48 @@ pub fn verify_issuer_trust_snapshot(
         }
     }
     Ok(IssuerTrustState {
+        payload_digest: Sha256::digest(encode_canonical(&payload)?).into(),
         issuer_id: claimed_issuer,
         sequence,
         rejected_signing_keys: rejected,
     })
+}
+
+fn require_cumulative<const N: usize>(previous: &HashMap<[u8; N], u64>, current: &HashMap<[u8; N], u64>) -> Result<()> {
+    for (key, cutoff) in previous {
+        if !current.get(key).is_some_and(|next| next <= cutoff) {
+            return Err(error("trust snapshot regresses a revocation or compromise cutoff"));
+        }
+    }
+    Ok(())
+}
+
+pub fn require_owner_trust_transition(previous: &OwnerTrustState, current: &OwnerTrustState) -> Result<()> {
+    if previous.owner_id != current.owner_id || current.sequence < previous.sequence ||
+        (current.sequence == previous.sequence && current.payload_digest != previous.payload_digest) {
+        return Err(error("conflicting or older authenticated trust snapshot"));
+    }
+    require_cumulative(&previous.revoked_controllers, &current.revoked_controllers)
+}
+
+pub fn require_issuer_trust_transition(previous: &IssuerTrustState, current: &IssuerTrustState) -> Result<()> {
+    if previous.issuer_id != current.issuer_id || current.sequence < previous.sequence ||
+        (current.sequence == previous.sequence && current.payload_digest != previous.payload_digest) {
+        return Err(error("conflicting or older authenticated trust snapshot"));
+    }
+    require_cumulative(&previous.rejected_signing_keys, &current.rejected_signing_keys)
+}
+
+#[cfg(test)]
+mod trust_transition_tests {
+    use super::*;
+    #[test]
+    fn cumulative_revocations_cannot_be_relaxed_or_removed() {
+        let old = HashMap::from([([1u8; 8], 100)]);
+        assert!(require_cumulative(&old, &HashMap::new()).is_err());
+        assert!(require_cumulative(&old, &HashMap::from([([1u8; 8], 101)])).is_err());
+        assert!(require_cumulative(&old, &HashMap::from([([1u8; 8], 99), ([2u8; 8], 120)])).is_ok());
+    }
 }
 
 #[derive(Debug, Clone)]

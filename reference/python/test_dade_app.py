@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from dade_app import DecisionCode, LocalArtifacts, can_use
 from dade_identity import controller_id, device_id, key_id, owner_id, public_key_to_cose
 from dade_issuer import issuer_id
+from dade_trust import verify_owner_trust_snapshot, verify_issuer_trust_snapshot
 
 
 ASSET_ID = "com.pajic.vice"
@@ -273,6 +274,43 @@ class ApplicationVerificationTests(unittest.TestCase):
                 result = can_use(ASSET_ID, local, CHALLENGE, platform="windows")
                 self.assertFalse(result.allowed)
                 self.assertEqual(result.code, DecisionCode.TRUST_STATE_ROLLBACK)
+
+    def test_conflicting_owner_snapshot_is_rejected_at_application_boundary(self) -> None:
+        state = verify_owner_trust_snapshot(owner_snapshot(4, revoke_controller=True), pem(OWNER_ANCHOR))
+        local = replace(artifacts(), owner_trust_snapshot=owner_snapshot(4),
+                        remembered_owner_trust_sequence=state.sequence,
+                        remembered_owner_trust_digest=state.payload_digest)
+        result = can_use(ASSET_ID, local, CHALLENGE, platform="windows")
+        self.assertEqual(result.code, DecisionCode.TRUST_STATE_ROLLBACK)
+
+    def test_conflicting_issuer_snapshot_is_rejected_at_application_boundary(self) -> None:
+        state = verify_issuer_trust_snapshot(issuer_snapshot(7, reject_from=1500), pem(ISSUER_ROOT))
+        local = replace(artifacts(), issuer_trust_snapshot=issuer_snapshot(7, reject_from=2000),
+                        remembered_issuer_trust_sequence=state.sequence,
+                        remembered_issuer_trust_digest=state.payload_digest)
+        result = can_use(ASSET_ID, local, CHALLENGE, platform="windows")
+        self.assertEqual(result.code, DecisionCode.TRUST_STATE_ROLLBACK)
+
+    def test_newer_snapshot_requires_authenticated_history(self) -> None:
+        previous = owner_snapshot(4)
+        state = verify_owner_trust_snapshot(previous, pem(OWNER_ANCHOR))
+        local = replace(artifacts(), owner_trust_snapshot=owner_snapshot(5),
+                        remembered_owner_trust_sequence=state.sequence,
+                        remembered_owner_trust_digest=state.payload_digest)
+        self.assertEqual(can_use(ASSET_ID, local, CHALLENGE, platform="windows").code,
+                         DecisionCode.TRUST_STATE_ROLLBACK)
+        self.assertTrue(can_use(ASSET_ID, replace(local, previous_owner_trust_snapshot=previous),
+                                CHALLENGE, platform="windows").allowed)
+
+    def test_newer_snapshot_cannot_remove_revocation(self) -> None:
+        previous = owner_snapshot(4, revoke_controller=True)
+        state = verify_owner_trust_snapshot(previous, pem(OWNER_ANCHOR))
+        local = replace(artifacts(), owner_trust_snapshot=owner_snapshot(5),
+                        previous_owner_trust_snapshot=previous,
+                        remembered_owner_trust_sequence=state.sequence,
+                        remembered_owner_trust_digest=state.payload_digest)
+        self.assertEqual(can_use(ASSET_ID, local, CHALLENGE, platform="windows").code,
+                         DecisionCode.TRUST_STATE_ROLLBACK)
 
     def test_stale_owner_trust_snapshot_is_rejected(self) -> None:
         result = can_use(
