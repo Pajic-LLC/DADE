@@ -98,6 +98,26 @@ class TrustUpdateTests(unittest.TestCase):
                 minimum_sequence=5,
             )
 
+    def test_owner_same_sequence_must_have_same_payload(self) -> None:
+        root = pem(OWNER_ANCHOR)
+        state = verify_owner_trust_snapshot(owner_snapshot(4), root)
+        # Independently signing the same payload must remain valid.
+        self.assertEqual(
+            verify_owner_trust_snapshot(owner_snapshot(4), root, 4, state.payload_digest).payload_digest,
+            state.payload_digest,
+        )
+        with self.assertRaisesRegex(VerificationError, "conflicting authenticated"):
+            verify_owner_trust_snapshot(owner_snapshot(4, revoked=False), root, 4, state.payload_digest)
+        self.assertEqual(verify_owner_trust_snapshot(owner_snapshot(5), root, 4, state.payload_digest).sequence, 5)
+
+    def test_issuer_same_sequence_must_have_same_payload(self) -> None:
+        root = pem(ISSUER_ROOT)
+        state = verify_issuer_trust_snapshot(issuer_snapshot(7), root)
+        with self.assertRaisesRegex(VerificationError, "conflicting authenticated"):
+            verify_issuer_trust_snapshot(issuer_snapshot(7, reject_from=3000), root, 7, state.payload_digest)
+        with self.assertRaises(VerificationError):
+            verify_issuer_trust_snapshot(issuer_snapshot(7), root, None, state.payload_digest)
+
     def test_owner_snapshot_requires_owner_anchor(self) -> None:
         with self.assertRaises(VerificationError):
             verify_owner_trust_snapshot(owner_snapshot(4), pem(OTHER_ANCHOR))
