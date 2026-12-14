@@ -255,6 +255,11 @@ def generate(output: Path) -> None:
     write_hex(lease_root / "lease.hex",lease)
     write_hex(lease_root / "wrong-device-lease.hex",sign_payload({**payload,5:b"x"*16},SIGNING_KEY))
 
+    from dade_mutation_corpus import write_corpus
+    write_corpus(output / "wire-mutations.tsv")
+    from dade_lease import lease_payload_digest
+    write_hex(lease_root / "lease-payload-digest.hex", lease_payload_digest(payload))
+    write_hex(lease_root / "conflicting-lease.hex", sign_payload({**payload, 10: b"m"*16}, SIGNING_KEY))
     expectations = python_expectations()
     lines = ["scenario\tasset\tplatform\tcode"]
     lines.extend("\t".join(row) for row in expectations)
