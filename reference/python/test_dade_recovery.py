@@ -15,7 +15,8 @@ from dade_identity import (
     public_key_to_cose,
     verify_controller_credential,
 )
-from dade_recovery import create_recovery_bundle, restore_owner_anchor
+from dade_recovery import create_recovery_bundle, restore_owner_anchor, generate_recovery_secret, P256_ORDER
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from dade_verify import VerificationError
 
 
@@ -63,15 +64,49 @@ def controller_credential(anchor_key: ec.EllipticCurvePrivateKey) -> bytes:
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_new_backups_use_fresh_nonces_and_secrets(self) -> None:
+        first = create_recovery_bundle(ANCHOR_KEY, RECOVERY_SECRET)
+        second = create_recovery_bundle(ANCHOR_KEY, RECOVERY_SECRET)
+        self.assertNotEqual(cbor2.loads(first)[3], cbor2.loads(second)[3])
+        self.assertEqual(len(generate_recovery_secret()), 32)
+        self.assertNotEqual(generate_recovery_secret(), generate_recovery_secret())
+
+    def test_independent_owner_binding_rejects_unrelated_bundle(self) -> None:
+        bundle = create_recovery_bundle(CONTROLLER_KEY, RECOVERY_SECRET)
+        with self.assertRaisesRegex(VerificationError, "different owner"):
+            restore_owner_anchor(bundle, RECOVERY_SECRET, expected_owner_id=owner_id(ANCHOR_KEY.public_key()))
+
+    def test_malformed_and_wrong_type_recovery_objects(self) -> None:
+        expected = owner_id(ANCHOR_KEY.public_key())
+        raw = create_recovery_bundle(ANCHOR_KEY, RECOVERY_SECRET)
+        fields = cbor2.loads(raw)
+        cases = [raw + b"\x00", b"", b"\x81" * 20 + b"\x00",
+                 cbor2.dumps({**fields, 1: True}, canonical=True),
+                 cbor2.dumps({**fields, 4: b"x"}, canonical=True)]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(VerificationError):
+                restore_owner_anchor(case, RECOVERY_SECRET, expected_owner_id=expected)
+
+    def test_authenticated_invalid_scalar_and_version(self) -> None:
+        expected = owner_id(ANCHOR_KEY.public_key())
+        for version, scalar in [(True, 1), (1, 0), (1, P256_ORDER)]:
+            with self.subTest(version=version, scalar=scalar):
+                # Separate synthetic secrets prevent nonce reuse even in test data.
+                secret = generate_recovery_secret()
+                plaintext = cbor2.dumps({1: version, 2: scalar.to_bytes(32, "big")}, canonical=True)
+                ciphertext = AESGCM(secret).encrypt(TEST_NONCE, plaintext, b"DADE1-RECOVERY\x00" + expected)
+                raw = cbor2.dumps({1: 1, 2: expected, 3: TEST_NONCE, 4: ciphertext}, canonical=True)
+                with self.assertRaises(VerificationError):
+                    restore_owner_anchor(raw, secret, expected_owner_id=expected)
+
     def test_recovery_restores_same_owner(self) -> None:
         original_owner_id = owner_id(ANCHOR_KEY.public_key())
         bundle = create_recovery_bundle(
             ANCHOR_KEY,
             RECOVERY_SECRET,
-            nonce=TEST_NONCE,
         )
 
-        recovered = restore_owner_anchor(bundle, RECOVERY_SECRET)
+        recovered = restore_owner_anchor(bundle, RECOVERY_SECRET, expected_owner_id=owner_id(ANCHOR_KEY.public_key()))
 
         self.assertEqual(owner_id(recovered.public_key()), original_owner_id)
         self.assertEqual(
@@ -83,9 +118,8 @@ class RecoveryTests(unittest.TestCase):
         bundle = create_recovery_bundle(
             ANCHOR_KEY,
             RECOVERY_SECRET,
-            nonce=TEST_NONCE,
         )
-        recovered = restore_owner_anchor(bundle, RECOVERY_SECRET)
+        recovered = restore_owner_anchor(bundle, RECOVERY_SECRET, expected_owner_id=owner_id(ANCHOR_KEY.public_key()))
         credential = controller_credential(recovered)
 
         payload, controller_public_key = verify_controller_credential(
@@ -101,37 +135,34 @@ class RecoveryTests(unittest.TestCase):
         bundle = create_recovery_bundle(
             ANCHOR_KEY,
             RECOVERY_SECRET,
-            nonce=TEST_NONCE,
         )
 
         with self.assertRaisesRegex(VerificationError, "authentication failed"):
-            restore_owner_anchor(bundle, WRONG_RECOVERY_SECRET)
+            restore_owner_anchor(bundle, WRONG_RECOVERY_SECRET, expected_owner_id=owner_id(ANCHOR_KEY.public_key()))
 
     def test_tampered_bundle_fails(self) -> None:
         bundle = bytearray(
             create_recovery_bundle(
                 ANCHOR_KEY,
                 RECOVERY_SECRET,
-                nonce=TEST_NONCE,
-            )
+                )
         )
         bundle[-1] ^= 0x01
 
         with self.assertRaises(VerificationError):
-            restore_owner_anchor(bytes(bundle), RECOVERY_SECRET)
+            restore_owner_anchor(bytes(bundle), RECOVERY_SECRET, expected_owner_id=owner_id(ANCHOR_KEY.public_key()))
 
     def test_tampered_owner_id_fails(self) -> None:
         bundle = create_recovery_bundle(
             ANCHOR_KEY,
             RECOVERY_SECRET,
-            nonce=TEST_NONCE,
         )
         parsed = dict(cbor2.loads(bundle))
         parsed[2] = bytes.fromhex("77" * 16)
         tampered = cbor2.dumps(parsed, canonical=True)
 
         with self.assertRaisesRegex(VerificationError, "authentication failed"):
-            restore_owner_anchor(tampered, RECOVERY_SECRET)
+            restore_owner_anchor(tampered, RECOVERY_SECRET, expected_owner_id=owner_id(ANCHOR_KEY.public_key()))
 
 
 if __name__ == "__main__":
