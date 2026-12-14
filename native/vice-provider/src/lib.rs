@@ -887,6 +887,11 @@ mod tests {
         let lease = protocol::verify_temporary_lease(&raw,&credential,&deed,device.device_id,1800,2,1700).unwrap();
         assert_eq!(lease.sequence,3);
         assert_eq!(lease.expires_at,2400);
+        assert_eq!(lease.payload_digest, store::read_fixed_hex::<32>(&home.join("lease-payload-digest.hex")).unwrap());
+        let conflicting = store::read_hex(&home.join("conflicting-lease.hex")).unwrap();
+        let other = protocol::verify_temporary_lease(&conflicting,&credential,&deed,device.device_id,1800,2,1700).unwrap();
+        assert_eq!(other.sequence, lease.sequence);
+        assert_ne!(other.payload_digest,lease.payload_digest);
         for (now, sequence, last) in [(2400,2,1700),(1800,4,1700),(1800,2,1801),(1699,2,0)] {
             assert!(protocol::verify_temporary_lease(&raw,&credential,&deed,device.device_id,now,sequence,last).is_err());
         }
