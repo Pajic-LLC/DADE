@@ -12,25 +12,29 @@ permissions:
 jobs:
   python-reference:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: reference/python/requirements.txt
 
       - name: Install dependencies
-        run: python -m pip install -r reference/python/requirements.txt
+        run: python -m pip install --only-binary=:all: --report core-install.json -r reference/python/requirements.txt
 
       - name: Install serverless SDK test dependencies
-        run: python -m pip install 'boto3>=1.35,<2' 'moto[dynamodb]>=5.1,<6'
+        run: python -m pip install --only-binary=:all: --report sdk-install.json 'boto3>=1.35,<2' 'moto[dynamodb]>=5.1,<6'
+
+      - name: Record resolved Python packages
+        run: python scripts/security/build_evidence.py --reports core-install.json sdk-install.json
 
       - name: Validate CloudShell setup syntax
         run: |
@@ -53,17 +57,18 @@ jobs:
             os: windows-2025
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       DADE_FIXTURE_ROOT: ${{ github.workspace }}/native/vice-provider/fixtures
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -72,20 +77,37 @@ jobs:
       - name: Install Python fixture dependencies
         run: python -m pip install -r reference/python/requirements.txt
 
+      - name: Record resolved Python packages
+        run: python scripts/security/build_evidence.py --reports core-install.json
+
       - name: Generate Python conformance fixtures
         run: python reference/python/generate_vice_fixture.py native/vice-provider/fixtures
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          rustc --version
+          cargo --version
+
+      - name: Resolve native dependencies
+        run: cargo generate-lockfile --manifest-path native/vice-provider/Cargo.toml
+
+      - name: Record resolved lockfile
+        if: matrix.os == 'macos-15'
+        run: python -c "from pathlib import Path; print('DADE-CARGO-LOCK-BEGIN'); print(Path('native/vice-provider/Cargo.lock').read_text()); print('DADE-CARGO-LOCK-END')"
 
       - name: Test native provider
-        run: cargo test --manifest-path native/vice-provider/Cargo.toml
+        run: cargo test --locked --manifest-path native/vice-provider/Cargo.toml
 
       - name: Build native provider
-        run: cargo build --release --manifest-path native/vice-provider/Cargo.toml
+        run: cargo build --locked --release --manifest-path native/vice-provider/Cargo.toml
 
       - name: Package for VICE
         run: python native/vice-provider/package.py native/vice-provider/dist
 
       - name: Check packaged provider
         run: python -c "from pathlib import Path; files=list(Path('native/vice-provider/dist').iterdir()); assert len(files)==1 and files[0].name.startswith('dade_provider.'), files"
+
+      - name: Record package digest and dependency inventory
+        run: python scripts/security/build_evidence.py --package native/vice-provider/dist --cargo-lock native/vice-provider/Cargo.lock --reports core-install.json
