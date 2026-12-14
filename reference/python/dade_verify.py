@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cbor2
+from dade_wire import decode_deterministic, integer_labels
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -40,7 +41,7 @@ def _expect(condition: bool, message: str) -> None:
 
 
 def _is_uint(value: object) -> bool:
-    return type(value) is int and value >= 0
+    return type(value) is int and 0 <= value <= 0xffffffffffffffff
 
 
 def _check_text(value: object, name: str, max_bytes: int) -> str:
@@ -57,7 +58,7 @@ def _check_bstr(value: object, name: str, size: int) -> bytes:
 
 
 def _validate_rights(rights: object) -> dict:
-    _expect(isinstance(rights, Mapping), "rights must be a map")
+    _expect(isinstance(rights, Mapping) and integer_labels(rights), "rights must be an integer-labeled map")
 
     for label in range(1, 7):
         _expect(label in rights, f"rights field {label} is required")
@@ -109,7 +110,7 @@ def verify_deed(raw: bytes, public_key_pem: bytes, expected_asset: str | None = 
     _expect(len(raw) <= MAX_DEED_BYTES, "deed exceeds the maximum size")
 
     try:
-        cose = cbor2.loads(raw)
+        cose = decode_deterministic(raw, signed_wrapper=True)
     except Exception as exc:
         raise VerificationError("invalid CBOR") from exc
 
@@ -124,11 +125,11 @@ def verify_deed(raw: bytes, public_key_pem: bytes, expected_asset: str | None = 
     _expect(isinstance(signature, bytes) and len(signature) == 64, "ES256 signature must be 64 bytes")
 
     try:
-        protected = cbor2.loads(protected_bytes)
+        protected = decode_deterministic(protected_bytes)
     except Exception as exc:
         raise VerificationError("invalid protected header") from exc
 
-    _expect(isinstance(protected, Mapping), "protected header must decode to a map")
+    _expect(isinstance(protected, Mapping) and integer_labels(protected), "protected header must decode to an integer-labeled map")
     _expect(protected.get(1) == SUPPORTED_ALG, "unsupported COSE algorithm")
     _expect(isinstance(protected.get(4), bytes), "protected kid is required")
     _expect(set(protected.keys()) <= {1, 4}, "unsupported protected header")
@@ -153,11 +154,11 @@ def verify_deed(raw: bytes, public_key_pem: bytes, expected_asset: str | None = 
         raise VerificationError("signature invalid") from exc
 
     try:
-        deed = cbor2.loads(payload_bytes)
+        deed = decode_deterministic(payload_bytes)
     except Exception as exc:
         raise VerificationError("invalid deed payload") from exc
 
-    _expect(isinstance(deed, Mapping), "deed payload must be a map")
+    _expect(isinstance(deed, Mapping) and integer_labels(deed), "deed payload must be an integer-labeled map")
     normalized_deed = dict(deed)
     _expect(cbor2.dumps(normalized_deed, canonical=True) == payload_bytes, "deed payload is not deterministic CBOR")
 
@@ -169,8 +170,10 @@ def verify_deed(raw: bytes, public_key_pem: bytes, expected_asset: str | None = 
     for label in critical:
         _expect(_is_uint(label), "critical field labels must be unsigned integers")
         _expect(label in KNOWN_TOP_LEVEL_FIELDS, f"unknown critical field {label}")
+        _expect(label in deed, "critical field is absent")
+    _expect(len(set(critical)) == len(critical), "duplicate critical field")
 
-    _expect(deed[1] == SUPPORTED_VERSION, "unsupported DADE version")
+    _expect(_is_uint(deed[1]) and deed[1] == SUPPORTED_VERSION, "unsupported DADE version")
     deed_id = _check_bstr(deed[2], "deed_id", 16)
     asset_id = _check_text(deed[3], "asset_id", 255)
     issuer_id = _check_bstr(deed[4], "issuer_id", 16)

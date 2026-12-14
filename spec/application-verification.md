@@ -96,7 +96,7 @@ Fixed-time use can be checked when the caller supplies a local evaluation time.
 
 Subscription state is not yet defined by the local DADE 1 reference path. The reference API fails closed instead of pretending that a signed deed proves an active subscription.
 
-If the deed limits platforms, the requested platform must be included.
+If the deed limits platforms, the caller must supply the authenticated platform identifier and it must be included in the signed list. An omitted or unknown platform fails closed. The relying application obtains its issuer trust anchor from an authenticated policy independent of the presented deed and credentials. A self-consistent issuer chain is not evidence that the issuer is trusted.
 
 Use on a personal device also requires the deed to allow personal-device use.
 
