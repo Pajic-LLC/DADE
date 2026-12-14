@@ -1,7 +1,7 @@
 //! First-party temporary activation bridge. No networking or private key export.
 use std::{fs,path::Path};
 use ciborium::value::Value;
-use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding},elliptic_curve::sec1::ToEncodedPoint};
+use p256::{PublicKey,pkcs8::{EncodePublicKey,LineEnding}};
 use rand_core::{OsRng,RngCore};
 use serde_json::{Value as Json,json};
 use crate::{device_signer,protocol,store,protected_state,verify_temporary_retail,verify_retail,TemporaryPolicy,DecisionCode};
@@ -189,7 +189,7 @@ pub fn run(home:&Path,input:&Json)->Result<Json,String>{
             let _lock=protected_state::lock(home)?;
             let id=owned_device(home)?;
             let signer=load(home,&id)?;
-            Ok(json!({"device_id":hex::encode(id),"public_key_sec1":hex::encode(signer.public_key().to_encoded_point(false).as_bytes()),"platform":platform()}))
+            Ok(json!({"device_id":hex::encode(id),"public_key_sec1":hex::encode(signer.public_key().to_sec1_point(false).as_bytes()),"platform":platform()}))
         }
         "import-owned"=>import_owned(home,pin,asset_id,input),
         "prepare"=>{
