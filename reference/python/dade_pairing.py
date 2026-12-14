@@ -15,6 +15,7 @@ import cbor2
 from dade_identity import (public_key_to_cose, cose_to_public_key, device_id,
     owner_id, verify_signed_map, verify_controller_credential, verify_device_authorization)
 from dade_lease import require, uint, sign_map
+from dade_wire import decode_deterministic
 
 REQUEST = "DADE1-PAIR-REQUEST"
 RESPONSE = "DADE1-PAIR-RESPONSE"
@@ -52,8 +53,8 @@ def read_request(raw, now):
     require(isinstance(raw,bytes) and len(raw)<=2048,"invalid request size")
     # Extract only the candidate public key. Trust nothing until signature verification.
     try:
-        outer=cbor2.loads(raw)
-        payload=cbor2.loads(outer.value[2])
+        outer=decode_deterministic(raw, signed_wrapper=True)
+        payload=decode_deterministic(outer.value[2])
         public=cose_to_public_key(payload[3])
     except Exception as exc:
         from dade_verify import VerificationError
@@ -92,6 +93,8 @@ def accept(raw_request, raw_response, anchor_key, controller_credential, now):
     authorization,key2=verify_device_authorization(p[3],key,owner,controller[4])
     require(device_id(key2)==device_id(device_key) and authorization[7]==[1]
             and authorization[8]==p[4],"pairing authorization mismatch")
+    require(authorization[8] >= controller[7] and now <= authorization.get(9,now),
+            "pairing authorization outside validity window")
     return p[3]
 
 
