@@ -611,8 +611,8 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         };
         let lease_state_key = format!("lease/{}/{}/{}",hex::encode(declared_issuer),
             hex::encode(deed.deed_id),hex::encode(device.device_id));
-        let remembered = match protected_state::read(&lease_state_key) {
-            Ok(value) => value.unwrap_or(protected_state::Mark {sequence:0,time:0}),
+        let remembered = match protected_state::read_lease(&lease_state_key) {
+            Ok(value) => value.unwrap_or(protected_state::LeaseMark {sequence:0,time:0,digest:None}),
             Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
         };
         let lease = match protocol::verify_temporary_lease(&raw, &credential, &deed, device.device_id,
@@ -623,7 +623,10 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
             .is_some_and(|cutoff| lease.issued_at >= *cutoff) {
             return Decision::deny(DecisionCode::IssuerKeyRevoked, "lease signing key revoked");
         }
-        lease_state_update = Some((lease_state_key,protected_state::Mark {sequence:lease.sequence,time:policy.now}));
+        if !remembered.permits(lease.sequence, policy.now, lease.payload_digest) {
+            return Decision::deny(DecisionCode::TrustStateRollback, "conflicting or older authenticated lease");
+        }
+        lease_state_update = Some((lease_state_key,lease.sequence,policy.now,lease.payload_digest));
         policy.accepted_sequence = lease.sequence;
         policy.accepted_expiry = lease.expires_at;
     }
@@ -678,9 +681,11 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         );
     }
 
-    if let Some((key,mark)) = lease_state_update {
-        if let Err(error) = protected_state::advance(&key,mark) {
-            return Decision::deny(DecisionCode::ProviderError,error);
+    if let Some((key,sequence,time,digest)) = lease_state_update {
+        match protected_state::advance_lease(&key,sequence,time,digest) {
+            Ok(true) => {},
+            Ok(false) => return Decision::deny(DecisionCode::TrustStateRollback,"conflicting or older authenticated lease"),
+            Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
         }
     }
     Decision::allow("local ownership proof is valid")
