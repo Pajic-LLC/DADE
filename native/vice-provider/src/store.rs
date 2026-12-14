@@ -173,3 +173,63 @@ pub fn remember_sequence(path: &Path, sequence: u64) -> Result<(), String> {
         .map_err(|error| format!("could not install {}: {error}", path.display()))?;
     Ok(())
 }
+
+fn snapshot_archive_path(sequence_path: &Path, digest: &[u8; 32]) -> PathBuf {
+    sequence_path.with_extension("snapshots").join(hex::encode(digest))
+}
+
+pub fn read_snapshot_archive(sequence_path: &Path, digest: &[u8; 32]) -> Result<Vec<u8>, String> {
+    read_bytes(&snapshot_archive_path(sequence_path, digest), 65536)
+}
+
+/// Install an authenticated snapshot before the protected high-water mark is advanced.
+/// The caller serializes updates and verifies the payload digest when reading it.
+pub fn remember_snapshot(sequence_path: &Path, digest: &[u8; 32], raw: &[u8]) -> Result<(), String> {
+    use rand_core::{OsRng, RngCore};
+    if raw.is_empty() || raw.len() > 65536 {
+        return Err("invalid snapshot archive size".into());
+    }
+    let path = snapshot_archive_path(sequence_path, digest);
+    if read_bytes(&path, 65536).is_ok_and(|old| old == raw) { return Ok(()); }
+    let parent = path.parent().ok_or("invalid snapshot archive path")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut nonce = [0u8; 16];
+    OsRng.fill_bytes(&mut nonce);
+    let temporary = parent.join(format!(".{}.tmp", hex::encode(nonce)));
+    let result = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true)
+            .open(&temporary).map_err(|e| e.to_string())?;
+        file.write_all(raw).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(&temporary, &path).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        fs::File::open(parent).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result
+}
+
+#[cfg(test)]
+mod snapshot_archive_tests {
+    use super::*;
+    use rand_core::{OsRng, RngCore};
+
+    #[test]
+    fn archive_is_digest_scoped_and_bounded() {
+        let mut nonce = [0u8; 16];
+        OsRng.fill_bytes(&mut nonce);
+        let home = std::env::temp_dir().join(format!("dade-archive-{}", hex::encode(nonce)));
+        let path = home.join("owner.seq");
+        let digest = [1u8; 32];
+        assert!(read_snapshot_archive(&path, &digest).is_err());
+        remember_snapshot(&path, &digest, b"first").unwrap();
+        assert_eq!(read_snapshot_archive(&path, &digest).unwrap(), b"first");
+        assert!(read_snapshot_archive(&path, &[2;32]).is_err());
+        remember_snapshot(&path, &digest, b"replacement").unwrap();
+        assert_eq!(read_snapshot_archive(&path, &digest).unwrap(), b"replacement");
+        assert!(remember_snapshot(&path, &digest, &vec![0;65537]).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+}
