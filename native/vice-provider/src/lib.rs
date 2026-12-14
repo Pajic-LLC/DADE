@@ -306,7 +306,7 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
     let remembered = if require_hardware {
-        match protected_state::read(&issuer_state_key) {
+        match protected_state::read_snapshot(&issuer_state_key) {
             Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
             Ok(None) => remembered,
             Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
@@ -327,8 +327,10 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
             }
         };
         if require_hardware {
-            if let Err(error) = protected_state::advance(&issuer_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
-                return Decision::deny(DecisionCode::ProviderError,error);
+            match protected_state::advance_snapshot(&issuer_state_key, state.sequence, state.payload_digest) {
+                Ok(true) => {},
+                Ok(false) => return Decision::deny(DecisionCode::TrustStateRollback, "conflicting or older authenticated trust snapshot"),
+                Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
             }
         }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
@@ -439,7 +441,7 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
         Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
     };
     let remembered = if require_hardware {
-        match protected_state::read(&owner_state_key) {
+        match protected_state::read_snapshot(&owner_state_key) {
             Ok(Some(mark)) => Some(remembered.unwrap_or(0).max(mark.sequence)),
             Ok(None) => remembered,
             Err(error) => return Decision::deny(DecisionCode::ProviderError,error),
@@ -457,8 +459,10 @@ fn verify_with_policy(home: &Path, asset_id: &str, platform: &str,
             Err(error) => return Decision::deny(DecisionCode::OwnerProofFailed, error.0),
         };
         if require_hardware {
-            if let Err(error) = protected_state::advance(&owner_state_key, protected_state::Mark { sequence:state.sequence,time:0 }) {
-                return Decision::deny(DecisionCode::ProviderError,error);
+            match protected_state::advance_snapshot(&owner_state_key, state.sequence, state.payload_digest) {
+                Ok(true) => {},
+                Ok(false) => return Decision::deny(DecisionCode::TrustStateRollback, "conflicting or older authenticated trust snapshot"),
+                Err(error) => return Decision::deny(DecisionCode::ProviderError, error),
             }
         }
         if let Err(error) = store::remember_sequence(&sequence_path, state.sequence) {
