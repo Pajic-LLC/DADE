@@ -1030,3 +1030,24 @@ mod strict_wire_tests {
         assert!(decode_value(&raw, "test payload").is_err());
     }
 }
+
+#[cfg(test)]
+mod differential_mutation_tests {
+    use super::*;
+    #[test]
+    fn python_and_rust_agree_on_wire_mutations() {
+        let root = std::path::PathBuf::from(std::env::var_os("DADE_FIXTURE_ROOT").expect("fixture root"));
+        let data = std::fs::read_to_string(root.join("wire-mutations.tsv")).unwrap();
+        let mut count = 0;
+        for line in data.lines() {
+            let mut fields = line.split('\t');
+            let wrapper = fields.next().unwrap() == "1";
+            let expected = fields.next().unwrap() == "1";
+            let raw = hex::decode(fields.next().unwrap()).unwrap();
+            let actual = decode_value(&raw, if wrapper { "signed CBOR" } else { "test payload" }).is_ok();
+            assert_eq!(actual, expected, "wire corpus case {count} ({line})");
+            count += 1;
+        }
+        assert_eq!(count, 16384);
+    }
+}
