@@ -956,3 +956,35 @@ pub fn sign_device_proof(
     );
     encode_canonical(&cose)
 }
+
+#[cfg(test)]
+mod strict_wire_tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_wire_boundaries() {
+        let mut valid = vec![0x81; 7];
+        valid.push(0);
+        assert!(decode_value(&valid, "test payload").is_ok());
+
+        let mut deep = vec![0x81; 8];
+        deep.push(0);
+        let cases: &[&[u8]] = &[
+            &[0, 0], &[0x18, 0], &[0x9f, 0, 0xff],
+            &[0xa2, 1, 0, 1, 1], &[0xf9, 0x3c, 0],
+            &[0xc0, 0], &[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[0x62, 0x61], &deep, &[0xa2, 2, 0, 1, 0],
+        ];
+        for raw in cases {
+            assert!(decode_value(raw, "test payload").is_err());
+        }
+        assert!(decode_value(&vec![0; 65537], "test payload").is_err());
+    }
+
+    #[test]
+    fn wrapper_tag_is_only_allowed_at_outer_boundary() {
+        let raw = [0xd2, 0x84, 0x40, 0xa0, 0x40, 0x40];
+        assert!(decode_value(&raw, "signed CBOR").is_ok());
+        assert!(decode_value(&raw, "test payload").is_err());
+    }
+}
