@@ -44,6 +44,7 @@ def main():
     parser.add_argument("--reports", nargs="+", type=Path, required=True)
     parser.add_argument("--package", type=Path)
     parser.add_argument("--cargo-lock", type=Path)
+    parser.add_argument("--lock-output", type=Path)
     args = parser.parse_args()
     result = {
         "commit": os.environ.get("GITHUB_SHA", "local"),
@@ -61,6 +62,15 @@ def main():
         ]
         if len(result["artifacts"]) != 1:
             raise ValueError("expected one packaged provider")
+    if args.lock_output:
+        lines = [f"{p['name']}=={p['version']} --hash=sha256:{p['sha256']}" for p in result["python_packages"]]
+        if not lines:
+            raise ValueError("empty lock candidate")
+        content = "\n".join(lines) + "\n"
+        args.lock_output.write_text(content, encoding="ascii", newline="\n")
+        print("DADE-PYTHON-LOCK-BEGIN")
+        print(content, end="")
+        print("DADE-PYTHON-LOCK-END")
     print("DADE-BUILD-EVIDENCE-BEGIN")
     print(json.dumps(result, sort_keys=True, indent=2))
     print("DADE-BUILD-EVIDENCE-END")
