@@ -7,7 +7,7 @@ use p256::ecdsa::{
     signature::{Signer, Verifier},
     Signature, SigningKey, VerifyingKey,
 };
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
@@ -275,7 +275,7 @@ fn required_subset(
 }
 
 pub(crate) fn public_key_cose_value(public_key: &PublicKey) -> Result<Value> {
-    let point = public_key.to_encoded_point(false);
+    let point = public_key.to_sec1_point(false);
     let x = point.x().ok_or_else(|| error("P-256 public key has no x coordinate"))?;
     let y = point.y().ok_or_else(|| error("P-256 public key has no y coordinate"))?;
     Ok(Value::Map(vec![
@@ -421,7 +421,7 @@ fn verify_signed_map(raw: &[u8], public_key: &PublicKey) -> Result<Value> {
         Value::Bytes(sign1.payload.clone()),
     ]);
     let sig_structure = encode_canonical(&sig_structure)?;
-    let verifying_key = VerifyingKey::from_sec1_bytes(public_key.to_encoded_point(false).as_bytes())
+    let verifying_key = VerifyingKey::from_sec1_bytes(public_key.to_sec1_point(false).as_bytes())
         .map_err(|_| error("invalid verifying key"))?;
     let signature = Signature::from_slice(&sign1.signature)
         .map_err(|_| error("invalid ES256 signature encoding"))?;
@@ -985,7 +985,7 @@ pub fn sign_device_proof(
         Value::Bytes(payload.clone()),
     ]);
     let sig_structure = encode_canonical(&sig_structure)?;
-    let signing_key = SigningKey::from(private_key.clone());
+    let signing_key = SigningKey::from(private_key);
     let signature: Signature = signing_key.sign(&sig_structure);
     let cose = Value::Tag(
         18,
