@@ -84,7 +84,9 @@ def _rights_allow_local_use(
         return False, "deed does not allow use on personal devices"
 
     platforms = rights.get(7)
-    if platform is not None and platforms is not None and platform not in platforms:
+    if platforms is not None and platform is None:
+        return False, "platform-restricted deed requires an explicit platform"
+    if platforms is not None and platform not in platforms:
         return False, f"deed does not include platform {platform}"
 
     use_mode = rights[1]
