@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import cbor2
+from hashlib import sha256
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from dade_identity import key_id, verify_signed_map
@@ -39,7 +40,7 @@ def sign_map(payload, public_key, sign_es256):
 
 def verify_lease(raw, signing_key, *, issuer, deed, owner, device, asset,
                  now, minimum_sequence=0, last_seen_time=0, deed_issued_at, deed_until,
-                 valid_from, valid_until):
+                 valid_from, valid_until, minimum_digest=None):
     require(isinstance(raw, bytes) and len(raw) <= 4096, "invalid lease size")
     payload = verify_signed_map(raw, signing_key)
     require(integer_labels(payload) and set(payload) == set(range(1, 11)), "invalid lease fields")
@@ -55,8 +56,17 @@ def verify_lease(raw, signing_key, *, issuer, deed, owner, device, asset,
     require(isinstance(payload[10], bytes) and len(payload[10]) == 16, "invalid lease ID")
     require(0 < sequence and sequence >= minimum_sequence, "lease sequence rollback")
     require(now >= last_seen_time, "local clock rollback")
+    if minimum_digest is not None:
+        require(isinstance(minimum_digest, bytes) and len(minimum_digest) == 32 and minimum_sequence > 0,
+                "invalid remembered lease digest")
+        if sequence == minimum_sequence:
+            require(lease_payload_digest(payload) == minimum_digest, "conflicting authenticated lease")
     require(valid_from <= issued <= valid_until, "lease signing credential not valid at issuance")
     require(deed_issued_at <= issued, "lease precedes deed issuance")
     require(issued <= now < expires <= min(deed_until, valid_until), "lease expired or not active")
     require(0 < expires - issued <= MAX_LEASE_SECONDS, "lease duration invalid")
     return payload
+
+
+def lease_payload_digest(payload):
+    return sha256(cbor2.dumps(dict(payload), canonical=True)).digest()
