@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import cbor2
+from dade_wire import decode_deterministic, integer_labels
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -40,7 +41,7 @@ def _expect(condition: bool, message: str) -> None:
 
 
 def _is_uint(value: object) -> bool:
-    return type(value) is int and value >= 0
+    return type(value) is int and 0 <= value <= 0xffffffffffffffff
 
 
 def _bstr(value: object, name: str, size: int) -> bytes:
@@ -68,9 +69,9 @@ def public_key_to_cose(public_key: ec.EllipticCurvePublicKey) -> dict:
 
 
 def cose_to_public_key(value: object) -> ec.EllipticCurvePublicKey:
-    _expect(isinstance(value, Mapping), "COSE_Key must be a map")
+    _expect(isinstance(value, Mapping) and integer_labels(value), "COSE_Key must be an integer-labeled map")
     _expect(value.get(1) == 2, "COSE_Key must use EC2")
-    _expect(value.get(-1) == 1, "COSE_Key must use P-256")
+    _expect(_is_uint(value.get(-1)) and value.get(-1) == 1, "COSE_Key must use P-256")
     x = _bstr(value.get(-2), "COSE_Key x", 32)
     y = _bstr(value.get(-3), "COSE_Key y", 32)
     _expect(-4 not in value, "public COSE_Key must not contain private key material")
@@ -120,12 +121,9 @@ def load_p256_public_key(public_key_pem: bytes) -> ec.EllipticCurvePublicKey:
 
 
 def verify_signed_map(raw: bytes, public_key: ec.EllipticCurvePublicKey) -> Mapping:
-    from io import BytesIO
     _expect(isinstance(raw, bytes) and 0 < len(raw) <= 65536, "signed credential exceeds size limit")
     try:
-        stream = BytesIO(raw)
-        cose = cbor2.CBORDecoder(stream).decode()
-        _expect(not stream.read(1), "trailing signed CBOR bytes")
+        cose = decode_deterministic(raw, signed_wrapper=True)
     except Exception as exc:
         raise VerificationError("invalid signed CBOR") from exc
 
@@ -139,11 +137,11 @@ def verify_signed_map(raw: bytes, public_key: ec.EllipticCurvePublicKey) -> Mapp
     _expect(isinstance(signature, bytes) and len(signature) == 64, "ES256 signature must be 64 bytes")
 
     try:
-        protected = cbor2.loads(protected_bytes)
+        protected = decode_deterministic(protected_bytes)
     except Exception as exc:
         raise VerificationError("invalid protected header") from exc
 
-    _expect(isinstance(protected, Mapping), "protected header must be a map")
+    _expect(isinstance(protected, Mapping) and integer_labels(protected), "protected header must be an integer-labeled map")
     _expect(protected.get(1) == SUPPORTED_ALG, "unsupported signature algorithm")
     _expect(protected.get(4) == key_id(public_key), "signing key id does not match")
     _expect(set(protected.keys()) <= {1, 4}, "unsupported protected header")
@@ -159,11 +157,11 @@ def verify_signed_map(raw: bytes, public_key: ec.EllipticCurvePublicKey) -> Mapp
         raise VerificationError("signature invalid") from exc
 
     try:
-        payload = cbor2.loads(payload_bytes)
+        payload = decode_deterministic(payload_bytes)
     except Exception as exc:
         raise VerificationError("invalid signed payload") from exc
 
-    _expect(isinstance(payload, Mapping), "signed payload must be a map")
+    _expect(isinstance(payload, Mapping) and integer_labels(payload), "signed payload must be an integer-labeled map")
     _expect(cbor2.dumps(dict(payload), canonical=True) == payload_bytes, "signed payload is not deterministic CBOR")
     return payload
 
@@ -178,7 +176,7 @@ def verify_controller_credential(
     _expect(required <= set(payload.keys()), "controller credential is missing a required field")
     _expect(set(payload.keys()) <= set(range(1, 9)), "unsupported controller credential field")
 
-    _expect(payload[1] == 1, "unsupported controller credential version")
+    _expect(_is_uint(payload[1]) and payload[1] == 1, "unsupported controller credential version")
     _bstr(payload[2], "controller credential_id", 16)
     _expect(_bstr(payload[3], "controller owner_id", 16) == expected_owner_id, "controller belongs to the wrong owner")
     claimed_controller_id = _bstr(payload[4], "controller_id", 16)
@@ -208,7 +206,7 @@ def verify_device_authorization(
     _expect(required <= set(payload.keys()), "device authorization is missing a required field")
     _expect(set(payload.keys()) <= set(range(1, 10)), "unsupported device authorization field")
 
-    _expect(payload[1] == 1, "unsupported device authorization version")
+    _expect(_is_uint(payload[1]) and payload[1] == 1, "unsupported device authorization version")
     _bstr(payload[2], "device authorization_id", 16)
     _expect(_bstr(payload[3], "device owner_id", 16) == expected_owner_id, "device belongs to the wrong owner")
     _expect(
@@ -242,7 +240,7 @@ def verify_device_proof(
 ) -> Mapping:
     payload = verify_signed_map(raw, device_public_key)
     _expect(set(payload.keys()) == set(range(1, 7)), "invalid device proof fields")
-    _expect(payload[1] == 1, "unsupported device proof version")
+    _expect(_is_uint(payload[1]) and payload[1] == 1, "unsupported device proof version")
     _expect(_bstr(payload[2], "device proof challenge", 32) == expected_challenge, "device proof challenge does not match")
     _expect(_text(payload[3], "device proof asset_id", 255) == expected_asset, "device proof asset does not match")
     _expect(_is_uint(payload[4]) and payload[4] == expected_right, "device proof right does not match")

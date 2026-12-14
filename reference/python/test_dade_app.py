@@ -218,7 +218,7 @@ class ApplicationVerificationTests(unittest.TestCase):
         result = can_use(
             ASSET_ID,
             replace(artifacts(), owner_trust_snapshot=owner_snapshot(4, revoke_controller=True)),
-            CHALLENGE,
+            CHALLENGE, platform="windows",
         )
         self.assertFalse(result.allowed)
         self.assertEqual(result.code, DecisionCode.CONTROLLER_REVOKED)
@@ -233,9 +233,18 @@ class ApplicationVerificationTests(unittest.TestCase):
         self.assertEqual(result.code, DecisionCode.ISSUER_KEY_REVOKED)
 
     def test_wrong_device_proof_is_distinct(self) -> None:
-        result = can_use(ASSET_ID, artifacts(), bytes.fromhex("00" * 32))
+        result = can_use(ASSET_ID, artifacts(), bytes.fromhex("00" * 32), platform="windows")
         self.assertFalse(result.allowed)
         self.assertEqual(result.code, DecisionCode.DEVICE_PROOF_FAILED)
+
+    def test_missing_platform_does_not_bypass_restriction(self) -> None:
+        result = can_use(ASSET_ID, artifacts(), CHALLENGE)
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.code, DecisionCode.RIGHT_NOT_GRANTED)
+
+    def test_unrestricted_deed_does_not_require_platform(self) -> None:
+        result = can_use(ASSET_ID, replace(artifacts(), deed=deed()), CHALLENGE)
+        self.assertTrue(result.allowed)
 
     def test_platform_outside_deed_is_not_granted(self) -> None:
         result = can_use(ASSET_ID, artifacts(), CHALLENGE, platform="macos")
@@ -311,7 +320,7 @@ class ApplicationVerificationTests(unittest.TestCase):
                 owner_trust_snapshot=owner_snapshot(4),
                 remembered_owner_trust_sequence=5,
             ),
-            CHALLENGE,
+            CHALLENGE, platform="windows",
         )
         self.assertFalse(result.allowed)
         self.assertEqual(result.code, DecisionCode.TRUST_STATE_ROLLBACK)

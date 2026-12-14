@@ -39,13 +39,69 @@ fn error(message: impl Into<String>) -> ProtocolError {
     ProtocolError(message.into())
 }
 
+// Preflight definite CBOR before allocating or recursively decoding values.
+fn scan_cbor(bytes: &[u8], pos: &mut usize, depth: usize, wrapper: bool) -> Result<()> {
+    if depth > 8 || *pos >= bytes.len() {
+        return Err(error("invalid CBOR depth or length"));
+    }
+    let first = bytes[*pos];
+    *pos += 1;
+    let major = first >> 5;
+    let ai = first & 31;
+    let count = match ai {
+        0..=23 => u64::from(ai),
+        24..=27 => {
+            let width = 1usize << (ai - 24);
+            if width > bytes.len() - *pos {
+                return Err(error("truncated CBOR argument"));
+            }
+            let mut value = 0u64;
+            for _ in 0..width {
+                value = (value << 8) | u64::from(bytes[*pos]);
+                *pos += 1;
+            }
+            value
+        }
+        _ => return Err(error("indefinite or reserved CBOR encoding")),
+    };
+    match major {
+        0 | 1 => Ok(()),
+        2 | 3 => {
+            if count > (bytes.len() - *pos) as u64 {
+                return Err(error("truncated CBOR string"));
+            }
+            *pos += count as usize;
+            Ok(())
+        }
+        4 | 5 => {
+            let children = count.checked_mul(if major == 5 { 2 } else { 1 })
+                .ok_or_else(|| error("invalid CBOR container size"))?;
+            if children > (bytes.len() - *pos) as u64 {
+                return Err(error("invalid CBOR container size"));
+            }
+            for _ in 0..children {
+                scan_cbor(bytes, pos, depth + 1, wrapper)?;
+            }
+            Ok(())
+        }
+        6 if wrapper && depth == 1 && count == 18 => scan_cbor(bytes, pos, depth + 1, wrapper),
+        7 if matches!(ai, 20 | 21 | 22) => Ok(()),
+        _ => Err(error("unsupported CBOR tag or simple value")),
+    }
+}
+
 fn decode_value(bytes: &[u8], label: &str) -> Result<Value> {
+    if bytes.is_empty() || bytes.len() > 65536 { return Err(error("invalid CBOR size")); }
+    let mut pos = 0;
+    scan_cbor(bytes, &mut pos, 1, label == "signed CBOR")?;
+    if pos != bytes.len() { return Err(error("trailing CBOR data")); }
     let mut cursor = Cursor::new(bytes);
     let value: Value = ciborium::de::from_reader(&mut cursor)
         .map_err(|_| error(format!("invalid {label}")))?;
     if cursor.position() != bytes.len() as u64 {
         return Err(error(format!("{label} contains trailing data")));
     }
+    if encode_canonical(&value)? != bytes { return Err(error("CBOR is not deterministic")); }
     Ok(value)
 }
 
@@ -402,6 +458,7 @@ pub struct Deed {
 
 fn verify_rights(value: &Value) -> Result<Rights> {
     let entries = as_map(value, "rights")?;
+    integer_key_set(entries, "rights")?;
     for key in 1..=6 {
         required_int(entries, key, "rights")?;
     }
@@ -508,6 +565,7 @@ pub fn verify_deed(raw: &[u8], signing_public_key: &PublicKey) -> Result<Deed> {
     }
     let payload = verify_signed_map(raw, signing_public_key)?;
     let entries = as_map(&payload, "deed payload")?;
+    integer_key_set(entries, "deed")?;
     for key in 1..=8 {
         required_int(entries, key, "deed")?;
     }
@@ -517,11 +575,14 @@ pub fn verify_deed(raw: &[u8], signing_public_key: &PublicKey) -> Result<Deed> {
         if critical.len() > 32 {
             return Err(error("invalid critical field list"));
         }
+        let mut seen = HashSet::new();
         for field in critical {
             let field = as_u64(field, "critical field label")?;
+            if !seen.insert(field) { return Err(error("duplicate critical field")); }
             if !(1..=11).contains(&field) {
                 return Err(error(format!("unknown critical field {field}")));
             }
+            if get_int(entries, field as i64).is_none() { return Err(error("critical field is absent")); }
         }
     }
 
@@ -935,4 +996,36 @@ pub fn sign_device_proof(
         ])),
     );
     encode_canonical(&cose)
+}
+
+#[cfg(test)]
+mod strict_wire_tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_wire_boundaries() {
+        let mut valid = vec![0x81; 7];
+        valid.push(0);
+        assert!(decode_value(&valid, "test payload").is_ok());
+
+        let mut deep = vec![0x81; 8];
+        deep.push(0);
+        let cases: &[&[u8]] = &[
+            &[0, 0], &[0x18, 0], &[0x9f, 0, 0xff],
+            &[0xa2, 1, 0, 1, 1], &[0xf9, 0x3c, 0],
+            &[0xc0, 0], &[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[0x62, 0x61], &deep, &[0xa2, 2, 0, 1, 0],
+        ];
+        for raw in cases {
+            assert!(decode_value(raw, "test payload").is_err());
+        }
+        assert!(decode_value(&vec![0; 65537], "test payload").is_err());
+    }
+
+    #[test]
+    fn wrapper_tag_is_only_allowed_at_outer_boundary() {
+        let raw = [0xd2, 0x84, 0x40, 0xa0, 0x40, 0x40];
+        assert!(decode_value(&raw, "signed CBOR").is_ok());
+        assert!(decode_value(&raw, "test payload").is_err());
+    }
 }

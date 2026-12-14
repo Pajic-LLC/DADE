@@ -5,6 +5,7 @@ import cbor2
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from dade_identity import key_id, verify_signed_map
+from dade_wire import integer_labels
 from dade_verify import VerificationError
 
 LEASE_DOMAIN = "DADE1-TEMPORARY-LEASE"
@@ -37,22 +38,25 @@ def sign_map(payload, public_key, sign_es256):
 
 
 def verify_lease(raw, signing_key, *, issuer, deed, owner, device, asset,
-                 now, minimum_sequence=0, last_seen_time=0, deed_until,
+                 now, minimum_sequence=0, last_seen_time=0, deed_issued_at, deed_until,
                  valid_from, valid_until):
     require(isinstance(raw, bytes) and len(raw) <= 4096, "invalid lease size")
     payload = verify_signed_map(raw, signing_key)
-    require(set(payload) == set(range(1, 11)), "invalid lease fields")
+    require(integer_labels(payload) and set(payload) == set(range(1, 11)), "invalid lease fields")
     require(payload[1] == LEASE_DOMAIN, "wrong lease domain")
+    require(all(isinstance(x, bytes) and len(x) == 16 for x in (issuer, deed, owner, device)), "invalid lease identity")
+    require(isinstance(asset, str) and 0 < len(asset.encode("utf-8")) <= 255, "invalid lease asset")
     require(payload[2] == issuer and payload[3] == deed and payload[4] == owner
             and payload[5] == device and payload[6] == asset, "lease binding mismatch")
     issued, expires, sequence = payload[7], payload[8], payload[9]
     require(all(uint(x) for x in (issued, expires, sequence, now, minimum_sequence,
-                                  last_seen_time, deed_until, valid_from, valid_until)),
+                                  last_seen_time, deed_issued_at, deed_until, valid_from, valid_until)),
             "invalid lease time or sequence")
     require(isinstance(payload[10], bytes) and len(payload[10]) == 16, "invalid lease ID")
     require(0 < sequence and sequence >= minimum_sequence, "lease sequence rollback")
     require(now >= last_seen_time, "local clock rollback")
     require(valid_from <= issued <= valid_until, "lease signing credential not valid at issuance")
+    require(deed_issued_at <= issued, "lease precedes deed issuance")
     require(issued <= now < expires <= min(deed_until, valid_until), "lease expired or not active")
     require(0 < expires - issued <= MAX_LEASE_SECONDS, "lease duration invalid")
     return payload

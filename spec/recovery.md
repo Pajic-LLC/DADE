@@ -40,6 +40,8 @@ The first recovery profile uses:
 
 The recovery secret is not stored inside the bundle.
 
+Each export SHOULD generate a new independent recovery secret with a cryptographically secure random generator. The AEAD nonce MUST be generated internally using a cryptographically secure random generator and MUST NOT be reused under the same secret. Production APIs MUST NOT accept caller-selected nonces. The version-1 ciphertext is exactly 54 bytes (38-byte deterministic plaintext plus the 16-byte authentication tag). Decoders MUST reject ambiguous, noncanonical, trailing, oversized or overly nested data before restoring private key material; integer labels and version are strictly typed. A recovered P-256 scalar MUST be in the interval 1 through n-1, where n is the group order.
+
 A copied bundle by itself must not be enough to recover ownership.
 
 ## Recovery secret
@@ -98,7 +100,9 @@ Recovery must never generate a fresh unrelated owner anchor and call it the same
 
 That would create a new `owner_id` and break the deed chain.
 
-The recovery flow must verify that the restored anchor derives exactly the owner ID recorded by the recovery bundle and expected by the user's deeds.
+The recovery flow MUST verify that the restored anchor derives exactly the owner ID recorded by the recovery bundle AND an independently authenticated expected owner ID supplied by the relying wallet or selected verified deed. The bundle's own claimed owner ID cannot establish the expected identity. The reference restore API requires this independent input. If no independent identity evidence survives, an explicit new-wallet import/identity inspection flow is distinct from restoring an existing owner and MUST NOT silently replace that owner's identity.
+
+The restored anchor must be kept in a privileged key-management boundary; ordinary application code MUST NOT receive it. The Python reference exposes a key object only for conformance testing and does not establish secure erasure or production key isolation. Restoring the same anchor does not invalidate any other copies of that anchor or recovery material; suspected anchor compromise requires a separate identity migration/reissuance profile, not ordinary controller revocation.
 
 ## No magical reset
 

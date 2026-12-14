@@ -136,7 +136,9 @@ A DADE parser should reject:
 - unknown critical fields
 - invalid COSE structures
 
-Parsers should not try to repair malformed ownership data silently.
+Parsers must not try to repair malformed ownership data silently.
+
+Every signed object, protected header and signed payload must contain exactly one deterministic CBOR item. The 64 KiB limit and maximum nesting depth of eight (root at depth one) apply to each encoded item before decoding. Byte strings are opaque at this stage; embedded headers and payloads are checked separately. Only the outer COSE tag 18 is permitted. Indefinite-length items, floating-point values and simple values other than false, true and null are rejected. Map keys must be unique. Protocol field labels must be integers, never booleans or floats. Unsigned protocol integers are limited to the CBOR uint64 range. A critical field list must contain unique labels, each present in the same payload.
 
 ## Extensibility
 
