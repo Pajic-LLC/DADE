@@ -19,6 +19,10 @@ There are two public trust domains in this draft:
 
 A verifier that has securely remembered sequence 12 must reject a snapshot with sequence 11.
 
+A sequence identifies exactly one authenticated snapshot payload within its authority domain. A verifier that persists a high-water mark MUST persist the SHA-256 digest of the deterministic signed payload with that sequence, atomically. It MUST reject a different payload at the same sequence and MUST NOT replace the remembered state. Re-signing identical payload bytes is permitted; the signature bytes themselves are not the snapshot identity. Domain identity and sequence are verified before advancing the mark. A legacy sequence-only mark may be upgraded by accepting a valid snapshot at or above that sequence; this cannot retrospectively establish which payload was originally accepted.
+
+The owner and issuer MUST publish cumulative revocation information, never reuse sequence numbers for different payloads, and never relax an existing compromise cutoff through an ordinary snapshot update. A verifier with the preceding authenticated payload MUST reject such regressions. A high-water digest alone detects same-sequence equivocation, not a higher-sequence revocation regression; durable cumulative-state validation remains a conformance requirement.
+
 A verifier that has never seen sequence 12 cannot know that it exists while offline.
 
 ## Owner trust snapshot
@@ -63,7 +67,7 @@ Each signing-key revocation entry contains:
 
 A deed signed by that key is rejected when its `issued_at` value is equal to or later than the reject-from time.
 
-This lets an issuer preserve deeds that were issued before a known compromise window.
+This cutoff supports preservation of historical deeds only if their issuance time is independently established. A compromised signing key can sign arbitrary issuance timestamps; the deed's own signed timestamp is not independent evidence of pre-compromise issuance. A production policy MUST NOT claim that a partial cutoff alone prevents forgery. If no independently authenticated issuance evidence is available, a confirmed compromise MUST use a zero cutoff (or explicitly quarantine the affected key pending recovery). A future profile may define independently authenticated issuance receipts or checkpoints; it must not require permanent owners to contact a live service on every launch. The current cutoff verifier is a draft mechanism, not a complete compromise-recovery design.
 
 If the whole signing key must be treated as untrusted, the reject-from value can be zero.
 
