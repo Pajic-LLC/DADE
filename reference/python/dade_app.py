@@ -54,6 +54,8 @@ class LocalArtifacts:
     issuer_trust_snapshot: bytes | None = None
     remembered_owner_trust_sequence: int | None = None
     remembered_issuer_trust_sequence: int | None = None
+    remembered_owner_trust_digest: bytes | None = None
+    remembered_issuer_trust_digest: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,8 @@ def can_use(
         )
 
     issuer_trust_state = None
+    if artifacts.remembered_issuer_trust_digest is not None and artifacts.remembered_issuer_trust_sequence is None:
+        return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered snapshot digest requires a sequence")
     if artifacts.remembered_issuer_trust_sequence is not None and artifacts.issuer_trust_snapshot is None:
         return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered issuer trust snapshot is missing")
     if artifacts.issuer_trust_snapshot is not None:
@@ -158,11 +162,12 @@ def can_use(
                 artifacts.issuer_trust_snapshot,
                 artifacts.issuer_root_public_key,
                 minimum_sequence=artifacts.remembered_issuer_trust_sequence,
+                minimum_digest=artifacts.remembered_issuer_trust_digest,
             )
         except VerificationError as exc:
             code = (
                 DecisionCode.TRUST_STATE_ROLLBACK
-                if "older than remembered state" in str(exc)
+                if ("older than remembered state" in str(exc) or "conflicting authenticated trust snapshot" in str(exc))
                 else DecisionCode.UNTRUSTED_ISSUER
             )
             return _deny(code, asset_id, str(exc))
@@ -193,6 +198,8 @@ def can_use(
         return _deny(DecisionCode.OWNER_PROOF_FAILED, asset_id, "deed owner does not match identity anchor")
 
     owner_trust_state = None
+    if artifacts.remembered_owner_trust_digest is not None and artifacts.remembered_owner_trust_sequence is None:
+        return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered snapshot digest requires a sequence")
     if artifacts.remembered_owner_trust_sequence is not None and artifacts.owner_trust_snapshot is None:
         return _deny(DecisionCode.TRUST_STATE_ROLLBACK, asset_id, "remembered owner trust snapshot is missing")
     if artifacts.owner_trust_snapshot is not None:
@@ -201,11 +208,12 @@ def can_use(
                 artifacts.owner_trust_snapshot,
                 artifacts.owner_anchor_public_key,
                 minimum_sequence=artifacts.remembered_owner_trust_sequence,
+                minimum_digest=artifacts.remembered_owner_trust_digest,
             )
         except VerificationError as exc:
             code = (
                 DecisionCode.TRUST_STATE_ROLLBACK
-                if "older than remembered state" in str(exc)
+                if ("older than remembered state" in str(exc) or "conflicting authenticated trust snapshot" in str(exc))
                 else DecisionCode.OWNER_PROOF_FAILED
             )
             return _deny(code, asset_id, str(exc))
