@@ -4,7 +4,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from dade_beta_issuer import BetaIssuer
-from dade_lease import verify_lease
+from dade_lease import verify_lease, lease_payload_digest
+from dataclasses import replace
 from dade_verify import VerificationError, verify_deed
 from dade_identity import device_id, owner_id
 from test_dade_app import (ASSET_ID, ISSUER_ROOT, SIGNING_KEY, OWNER_ANCHOR, DEVICE,
@@ -38,6 +39,33 @@ class BetaIssuerTests(unittest.TestCase):
             deed_issued_at=deed.issued_at,deed_until=2500,valid_from=1000,valid_until=3000)
         args.update(overrides)
         return verify_lease(activation.lease,SIGNING_KEY.public_key(),**args)
+
+    def test_same_sequence_lease_conflict(self):
+        first=self.activate(self.issuer.challenge(self.grant),self.code)
+        payload=self.verify(first)
+        digest=lease_payload_digest(payload)
+        self.verify(first,minimum_sequence=1,minimum_digest=digest)
+        conflicting=replace(first,lease=sign_payload({**payload,10:b"x"*16},SIGNING_KEY))
+        with self.assertRaisesRegex(VerificationError,"conflicting authenticated"):
+            self.verify(conflicting,minimum_sequence=1,minimum_digest=digest)
+
+    def test_signing_failure_rolls_back_activation_and_challenge(self):
+        nonce=self.issuer.challenge(self.grant)
+        calls=0
+        def fault(message):
+            nonlocal calls
+            calls+=1
+            if calls==2:
+                raise RuntimeError("synthetic signing failure")
+            return sign(message)
+        self.issuer.signer=fault
+        with self.assertRaisesRegex(RuntimeError,"synthetic signing failure"):
+            self.activate(nonce,self.code)
+        self.assertEqual(self.issuer.db.execute("SELECT COUNT(*) FROM devices").fetchone()[0],0)
+        self.assertIsNone(self.issuer.db.execute("SELECT deed FROM grants WHERE id=?",(self.grant,)).fetchone()[0])
+        self.assertEqual(self.issuer.db.execute("SELECT COUNT(*) FROM challenges WHERE nonce=?",(nonce,)).fetchone()[0],1)
+        self.issuer.signer=sign
+        self.assertEqual(self.verify(self.activate(nonce,self.code))[9],1)
 
     def test_redeem_renew_replay_and_revoke(self):
         nonce=self.issuer.challenge(self.grant)
