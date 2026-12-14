@@ -1,0 +1,98 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Isolated Chomp purchase sandbox. Never deploy over beta or production.
+Parameters:
+  RootKeyArn:
+    Type: String
+  OperationalKeyArn:
+    Type: String
+  ConfigParameter:
+    Type: String
+    Default: /pajic/deeds/purchase-sandbox/config
+    AllowedPattern: '/pajic/deeds/purchase-sandbox/[a-zA-Z0-9_-]+'
+  IDClientId:
+    Type: String
+    Default: chomp-desktop-v1
+Resources:
+  SandboxTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+  SandboxApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+  SandboxFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .build/issuer/
+      Handler: dade_purchase_lambda.lambda_handler
+      Runtime: python3.12
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 25
+      Environment:
+        Variables:
+          DEEDS_SANDBOX_MODE: test
+          DEEDS_SANDBOX_TABLE: !Ref SandboxTable
+          DEEDS_SANDBOX_CONFIG_PARAMETER: !Ref ConfigParameter
+          DEEDS_SANDBOX_SIGNING_KEY_ARN: !Ref OperationalKeyArn
+          DEEDS_SANDBOX_ID_CLIENT_ID: !Ref IDClientId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt SandboxTable.Arn
+            - Effect: Allow
+              Action: kms:GetPublicKey
+              Resource: !Ref OperationalKeyArn
+            - Effect: Allow
+              Action: kms:Sign
+              Resource: !Ref OperationalKeyArn
+              Condition:
+                StringEquals:
+                  'kms:SigningAlgorithm': ECDSA_SHA_256
+            - Effect: Deny
+              Action: 'kms:*'
+              Resource: !Ref RootKeyArn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ConfigParameter}'
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SandboxApi
+            Path: /{proxy+}
+            Method: ANY
+  SandboxLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${SandboxFunction}'
+      RetentionInDays: 14
+Outputs:
+  Endpoint:
+    Value: !Sub 'https://${SandboxApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  TableName:
+    Value: !Ref SandboxTable
+  FunctionName:
+    Value: !Ref SandboxFunction
