@@ -34,7 +34,7 @@ impl DeviceSigner for FileDeviceSigner {
     }
 
     fn sign(&self, message: &[u8]) -> Result<[u8; 64], String> {
-        let signing_key = SigningKey::from(self.private_key.clone());
+        let signing_key = SigningKey::from(&self.private_key);
         let signature: Signature = signing_key.sign(message);
         let bytes = signature.to_bytes();
         let mut output = [0_u8; 64];
@@ -188,7 +188,7 @@ mod macos {
                 .map_err(|error| format!("Secure Enclave signing failed: {error}"))?;
             let signature = Signature::from_der(&der)
                 .map_err(|_| "Secure Enclave returned an invalid ECDSA signature".to_string())?;
-            let signature = signature.normalize_s().unwrap_or(signature);
+            let signature = signature.normalize_s();
             let bytes = signature.to_bytes();
             let mut output = [0_u8; 64];
             output.copy_from_slice(&bytes);
@@ -391,7 +391,7 @@ mod windows_tpm {
 
             let signature = Signature::from_slice(&raw)
                 .map_err(|_| "TPM returned an invalid raw P-256 signature".to_string())?;
-            let signature = signature.normalize_s().unwrap_or(signature);
+            let signature = signature.normalize_s();
             let bytes = signature.to_bytes();
             let mut output = [0_u8; 64];
             output.copy_from_slice(&bytes);
@@ -718,7 +718,9 @@ mod wrapped_macos {
             if public(&reply)?!=self.public{return Err("Secure Enclave key mismatch".into());}
             let raw=hex::decode(field(&reply,"signature")?).map_err(|_|"invalid enclave signature")?;
             let sig=Signature::from_slice(&raw).map_err(|_|"invalid enclave signature")?;
-            Ok(sig.normalize_s().unwrap_or(sig).to_bytes().into())
+            let mut output = [0u8; 64];
+             output.copy_from_slice(&sig.normalize_s().to_bytes());
+             Ok(output)
         }
     }
     pub(super) fn load(wrapped:Vec<u8>)->Result<Box<dyn DeviceSigner>,String>{
