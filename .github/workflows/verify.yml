@@ -75,7 +75,7 @@ jobs:
           cache-dependency-path: reference/python/requirements.txt
 
       - name: Install Python fixture dependencies
-        run: python -m pip install -r reference/python/requirements.txt
+        run: python -m pip install --only-binary=:all: --ignore-installed --report core-install.json -r reference/python/requirements.txt
 
       - name: Record resolved Python packages
         run: python scripts/security/build_evidence.py --reports core-install.json
