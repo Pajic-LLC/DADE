@@ -945,3 +945,10 @@ mod tests {
         assert_eq!(detail, "local ownership proof is valid");
     }
 }
+
+/// Test-only entry point; never enabled in release provider builds.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub fn fuzz_wire_and_deed(data: &[u8]) {
+    protocol::fuzz_wire_and_deed(data);
+}
