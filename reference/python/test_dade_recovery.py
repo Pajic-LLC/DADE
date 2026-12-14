@@ -145,7 +145,7 @@ class RecoveryTests(unittest.TestCase):
             create_recovery_bundle(
                 ANCHOR_KEY,
                 RECOVERY_SECRET,
-                )
+            )
         )
         bundle[-1] ^= 0x01
 
