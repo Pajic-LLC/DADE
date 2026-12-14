@@ -11,6 +11,8 @@ from dade_identity import controller_id, key_id, owner_id
 from dade_issuer import issuer_id
 from dade_trust import (
     require_controller_trusted,
+    require_owner_trust_transition,
+    require_issuer_trust_transition,
     require_signing_key_trusted,
     verify_issuer_trust_snapshot,
     verify_owner_trust_snapshot,
@@ -117,6 +119,21 @@ class TrustUpdateTests(unittest.TestCase):
             verify_issuer_trust_snapshot(issuer_snapshot(7, reject_from=3000), root, 7, state.payload_digest)
         with self.assertRaises(VerificationError):
             verify_issuer_trust_snapshot(issuer_snapshot(7), root, None, state.payload_digest)
+
+    def test_higher_sequence_cannot_remove_controller_revocation(self) -> None:
+        root = pem(OWNER_ANCHOR)
+        previous = verify_owner_trust_snapshot(owner_snapshot(4), root)
+        current = verify_owner_trust_snapshot(owner_snapshot(5, revoked=False), root)
+        with self.assertRaisesRegex(VerificationError, "regresses a revocation"):
+            require_owner_trust_transition(previous, current)
+        require_owner_trust_transition(previous, verify_owner_trust_snapshot(owner_snapshot(5), root))
+
+    def test_higher_sequence_cannot_relax_compromise_cutoff(self) -> None:
+        root = pem(ISSUER_ROOT)
+        previous = verify_issuer_trust_snapshot(issuer_snapshot(7, 2000), root)
+        with self.assertRaisesRegex(VerificationError, "regresses a compromise cutoff"):
+            require_issuer_trust_transition(previous, verify_issuer_trust_snapshot(issuer_snapshot(8, 3000), root))
+        require_issuer_trust_transition(previous, verify_issuer_trust_snapshot(issuer_snapshot(8, 1000), root))
 
     def test_owner_snapshot_requires_owner_anchor(self) -> None:
         with self.assertRaises(VerificationError):
