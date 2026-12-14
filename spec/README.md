@@ -25,6 +25,7 @@ DADE 1 is a working draft. The core ownership verification path now exists in bo
 - [Trust update schema](trust-updates.cddl)
 - [Application verification](application-verification.md)
 - [Temporary access verification boundary](temporary-access.md)
+- [Independently updatable DADE runtime (draft)](runtime-distribution.md)
 - [Historical issuance evidence (experimental)](historical-issuance-evidence.md)
 - [Security conformance and release gates](../docs/security-conformance.md)
 
